@@ -20,6 +20,7 @@ use super::input_source;
 
 const SCREEN_SHARING_BUNDLE_ID: &str = "com.apple.ScreenSharing";
 const IOS_SIMULATOR_BUNDLE_ID: &str = "com.apple.iphonesimulator";
+const IPHONE_MIRRORING_BUNDLE_ID: &str = "com.apple.ScreenContinuity";
 const SHIFT_KEY_CODE: u16 = 56;
 
 /// Default key down→up gap and inter-key pacing.
@@ -53,12 +54,16 @@ pub enum KeyForwarder {
     /// Xcode's Simulator: every character typed into an iOS app arrived as
     /// the A key (`abc` became `Aaa`, or `ㅁㅁㅁ` on a Korean guest keyboard).
     IosSimulator,
+    /// iPhone Mirroring: it drops keycode-0 Unicode events, so background
+    /// text stopped after a few characters and later calls typed nothing.
+    IphoneMirroring,
 }
 
 fn key_forwarder_for_bundle_id(bundle_id: &str) -> Option<KeyForwarder> {
     match bundle_id {
         SCREEN_SHARING_BUNDLE_ID => Some(KeyForwarder::ScreenSharing),
         IOS_SIMULATOR_BUNDLE_ID => Some(KeyForwarder::IosSimulator),
+        IPHONE_MIRRORING_BUNDLE_ID => Some(KeyForwarder::IphoneMirroring),
         _ => None,
     }
 }
@@ -1541,6 +1546,10 @@ mod tests {
         assert_eq!(
             key_forwarder_for_bundle_id("com.apple.iphonesimulator"),
             Some(KeyForwarder::IosSimulator)
+        );
+        assert_eq!(
+            key_forwarder_for_bundle_id("com.apple.ScreenContinuity"),
+            Some(KeyForwarder::IphoneMirroring)
         );
         assert_eq!(key_forwarder_for_bundle_id("com.apple.screensharing"), None);
         assert_eq!(key_forwarder_for_bundle_id("com.microsoft.rdc.macos"), None);

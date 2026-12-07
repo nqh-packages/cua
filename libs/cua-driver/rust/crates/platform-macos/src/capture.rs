@@ -556,16 +556,38 @@ fn build_window_capture_plan(
         );
     }
 
+    // A sheet's desktop-independent capture is the whole window it hangs
+    // from, shrunk into the sheet's size, so every point read off it misses.
+    // Its own pixels come from its display with only the sheet included.
+    let sheet_on_display = crate::ax::exact_target::sheet_parent_window(owner_pid, window_id)
+        .and_then(|_| {
+            content
+                .displays()
+                .into_iter()
+                .find_map(|display| {
+                    source_rect_on_display(frame, display.frame()).map(|rect| (display, rect))
+                })
+        });
+
     // Desktop-independent window filter (captures only the specified window):
     // https://developer.apple.com/documentation/screencapturekit/sccontentfilter/init(desktopindependentwindow:)
-    let filter = SCContentFilter::create().with_window(&window).build();
+    let (filter, source_rect) = match &sheet_on_display {
+        Some((display, rect)) => (
+            SCContentFilter::create()
+                .with_display(display)
+                .with_including_windows(&[&window])
+                .build(),
+            Some(*rect),
+        ),
+        None => (SCContentFilter::create().with_window(&window).build(), None),
+    };
 
     // Pixel output size = content_rect * point_pixel_scale (macOS 14+ filter info).
     // https://docs.rs/screencapturekit/6.0.1/screencapturekit/
     let scale = f64::from(filter.point_pixel_scale());
     let (width_pts, height_pts) = {
         let rect = filter.content_rect();
-        if content_rect_usable(rect) {
+        if source_rect.is_none() && content_rect_usable(rect) {
             (rect.size.width, rect.size.height)
         } else {
             (frame.size.width, frame.size.height)
@@ -575,13 +597,36 @@ fn build_window_capture_plan(
     let out_w = rounded_pixel_dim(width_pts * scale, "width")?;
     let out_h = rounded_pixel_dim(height_pts * scale, "height")?;
 
-    let config = window_capture_config(out_w, out_h);
+    let config = match source_rect {
+        Some(rect) => window_capture_config(out_w, out_h).with_source_rect(rect),
+        None => window_capture_config(out_w, out_h),
+    };
 
     Ok(std::sync::Arc::new(WindowCapturePlan {
         filter,
         config,
         identity: expected_identity,
     }))
+}
+
+/// `frame` in `display`'s own coordinates, or `None` unless the display
+/// holds all of it.
+fn source_rect_on_display(
+    frame: screencapturekit::cg::CGRect,
+    display: screencapturekit::cg::CGRect,
+) -> Option<screencapturekit::cg::CGRect> {
+    let inside = frame.origin.x >= display.origin.x
+        && frame.origin.y >= display.origin.y
+        && frame.origin.x + frame.size.width <= display.origin.x + display.size.width
+        && frame.origin.y + frame.size.height <= display.origin.y + display.size.height;
+    inside.then(|| {
+        screencapturekit::cg::CGRect::new(
+            frame.origin.x - display.origin.x,
+            frame.origin.y - display.origin.y,
+            frame.size.width,
+            frame.size.height,
+        )
+    })
 }
 
 /// Output configuration for a single-window capture.
@@ -1473,6 +1518,20 @@ mod tests {
     /// Regression for trycua/cua#5476: with the pointer outside the window,
     /// a pointer-showing window capture came back scaled and offset while
     /// still sized like the window, so clicks aimed from it missed by ~37 px.
+    #[test]
+    fn a_sheet_source_rect_is_its_frame_in_display_coordinates() {
+        use screencapturekit::cg::CGRect;
+        let display = CGRect::new(-1920.0, 0.0, 1920.0, 1080.0);
+        let sheet = CGRect::new(-1650.0, 179.0, 440.0, 172.0);
+        let rect = super::source_rect_on_display(sheet, display).expect("on the display");
+        assert_eq!(
+            (rect.origin.x, rect.origin.y, rect.size.width, rect.size.height),
+            (270.0, 179.0, 440.0, 172.0)
+        );
+        let straddling = CGRect::new(-100.0, 179.0, 440.0, 172.0);
+        assert!(super::source_rect_on_display(straddling, display).is_none());
+    }
+
     #[test]
     fn window_capture_config_leaves_the_pointer_out_at_the_planned_size() {
         let config = window_capture_config(1240, 900);

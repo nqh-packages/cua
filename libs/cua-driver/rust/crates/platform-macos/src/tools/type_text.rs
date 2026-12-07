@@ -132,6 +132,14 @@ fn key_forwarder_delivery_error(
             "The iOS Simulator forwards physical keycodes; background PID-routed \
              Unicode events arrive as the A key.",
         ),
+        KeyForwarder::IphoneMirroring => (
+            "iPhone Mirroring text input requires delivery_mode:\"foreground\" and window_id \
+             so Cua Driver can deliver physical HID key transitions to the phone. Pixel \
+             taps work in the background; type with foreground delivery.",
+            "IPHONE_MIRRORING_REQUIRES_FOREGROUND_HID",
+            "iPhone Mirroring forwards physical keycodes and drops background PID-routed \
+             Unicode events.",
+        ),
     };
     Some(
         ToolResult::error(message).with_structured(serde_json::json!({
@@ -3586,6 +3594,10 @@ mod tests {
             (
                 KeyForwarder::IosSimulator,
                 "IOS_SIMULATOR_REQUIRES_FOREGROUND_HID",
+            ),
+            (
+                KeyForwarder::IphoneMirroring,
+                "IPHONE_MIRRORING_REQUIRES_FOREGROUND_HID",
             ),
         ] {
             for (foreground, window_id) in [(false, None), (false, Some(7)), (true, None)] {

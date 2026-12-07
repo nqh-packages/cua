@@ -124,10 +124,11 @@ struct ControlState {
     url: Option<String>,
 }
 
-/// Roles whose `AXURL` names a navigation target worth surfacing. `AXWebArea`
-/// also carries `AXURL` (the document URL) but is not actionable, so it never
-/// reaches the structured `elements` array.
-fn role_exposes_link_url(role: &str) -> bool {
+/// A link is a press target by its role: an inline link in a SwiftUI `Text`
+/// advertises no action at all, yet a click on it opens it. Its `AXURL` names
+/// the navigation target. `AXWebArea` also carries `AXURL` (the document URL)
+/// but is not actionable, so it never reaches the structured `elements` array.
+pub(crate) fn is_link_role(role: &str) -> bool {
     role == "AXLink"
 }
 
@@ -220,8 +221,8 @@ fn role_supports_value_addressing(role: &str) -> bool {
     )
 }
 
-fn is_addressable(actions_present: bool, value_settable: bool) -> bool {
-    actions_present || value_settable
+fn is_addressable(actions_present: bool, value_settable: bool, role: &str) -> bool {
+    actions_present || value_settable || is_link_role(role)
 }
 
 pub struct TreeWalkResult {
@@ -814,12 +815,12 @@ unsafe fn walk_element(
     // click, right_click, double_click, set_value and type_text re-read
     // AXEnabled before dispatch and refuse a disabled token target with
     // `element_disabled` (`tools::refuse_if_disabled`).
+    let is_actionable = is_addressable(!advertised.is_empty(), value_settable, &role);
     let enabled = if !advertised.is_empty() || value_settable {
         attrs.bool(NodeAttr::Enabled)
     } else {
         None
     };
-    let is_actionable = is_addressable(!advertised.is_empty(), value_settable);
     let title = if is_actionable {
         title_or_title_element(title.as_deref(), description.as_deref(), || {
             copy_title_element_text(element, AX_MESSAGING_TIMEOUT_SECONDS)
@@ -886,7 +887,7 @@ unsafe fn walk_element(
         max_value: attrs.number(NodeAttr::MaxValue),
         enabled,
         selected: attrs.bool(NodeAttr::Selected),
-        url: if role_exposes_link_url(&role) {
+        url: if is_link_role(&role) {
             attrs
                 .url(NodeAttr::Url)
                 .map(|v| v.trim().to_owned())
@@ -1569,9 +1570,10 @@ mod tests {
 
     #[test]
     fn writable_value_controls_are_addressable_without_actions() {
-        assert!(is_addressable(false, true));
-        assert!(is_addressable(true, false));
-        assert!(!is_addressable(false, false));
+        assert!(is_addressable(false, true, "AXTextField"));
+        assert!(is_addressable(true, false, "AXButton"));
+        assert!(!is_addressable(false, false, "AXStaticText"));
+        assert!(is_addressable(false, false, "AXLink"));
 
         for role in [
             "AXTextField",
@@ -1680,7 +1682,7 @@ mod tests {
 
     #[test]
     fn link_url_is_read_only_for_links() {
-        assert!(role_exposes_link_url("AXLink"));
+        assert!(is_link_role("AXLink"));
         for role in [
             "AXWebArea",
             "AXButton",
@@ -1688,7 +1690,7 @@ mod tests {
             "AXImage",
             "AXTextField",
         ] {
-            assert!(!role_exposes_link_url(role), "{role}");
+            assert!(!is_link_role(role), "{role}");
         }
     }
 }

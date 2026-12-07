@@ -222,8 +222,23 @@ fn ensure_ax_enabled(enabled: Option<bool>, action: &str) -> anyhow::Result<()> 
 /// cached snapshot value: foreground delivery can make a menu item live after
 /// it was resolved, while backgrounding can disable it in the other direction.
 pub fn ensure_ax_action_enabled(element_ptr: usize, action: &str) -> anyhow::Result<()> {
-    let enabled = unsafe { copy_bool_attr(element_ptr as AXUIElementRef, "AXEnabled") };
-    ensure_ax_enabled(enabled, action)
+    ensure_ax_enabled(read_enablement(element_ptr), action)
+}
+
+/// `AXEnabled` of the element, or `None` when it governs no action: a link
+/// that advertises none (an inline link in a SwiftUI `Text`) reports `false`
+/// although a click opens it.
+fn read_enablement(element_ptr: usize) -> Option<bool> {
+    let element = element_ptr as AXUIElementRef;
+    let unadvertised_link = unsafe {
+        copy_string_attr(element, "AXRole")
+            .is_some_and(|role| crate::ax::tree::is_link_role(&role))
+            && copy_action_names(element).is_empty()
+    };
+    if unadvertised_link {
+        return None;
+    }
+    unsafe { copy_bool_attr(element, "AXEnabled") }
 }
 
 /// How long a read made right after a foreground activation waits for a
@@ -243,7 +258,7 @@ pub fn ensure_ax_action_enabled_after_activation(
 ) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + ACTIVATION_ENABLE_SETTLE;
     loop {
-        let enabled = unsafe { copy_bool_attr(element_ptr as AXUIElementRef, "AXEnabled") };
+        let enabled = read_enablement(element_ptr);
         if enabled != Some(false) || std::time::Instant::now() >= deadline {
             return ensure_ax_enabled(enabled, action);
         }

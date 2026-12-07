@@ -344,6 +344,12 @@ fn press_is_hollow(advertised: &[String], in_web_content: impl FnOnce() -> bool)
     !advertised.iter().any(|action| action == "AXPress") && in_web_content()
 }
 
+/// A link that advertises no press, such as an inline link in a SwiftUI
+/// `Text`: AXPress fails on it, and only a click opens it.
+fn opens_only_on_click(role: &str, advertised: &[String]) -> bool {
+    crate::ax::tree::is_link_role(role) && !advertised.iter().any(|action| action == "AXPress")
+}
+
 /// AXPress on a radio button or checkbox that advertises it: a press whose
 /// effect the control's own AXValue shows.
 fn is_toggle_press(ax_action: &str, role: &str, advertised: &[String]) -> bool {
@@ -1046,6 +1052,53 @@ impl ClickTool {
                 .flatten();
                 if let Some(refusal) = refusal {
                     return refusal;
+                }
+            }
+
+            // A link that advertises no press opens only on a click: the
+            // pixel path clicks its center and owns the focus prologue and
+            // hand-back a background click needs.
+            if effective_action == "press" && modifiers.is_empty() && count == 1 {
+                let link_guard = element_guard.clone();
+                let center = tokio::task::spawn_blocking(move || {
+                    let element = link_guard.as_ptr() as AXUIElementRef;
+                    let role = unsafe { copy_string_attr(element, "AXRole") }.unwrap_or_default();
+                    let advertised = unsafe { copy_action_names(element) };
+                    if !opens_only_on_click(&role, &advertised) {
+                        return None;
+                    }
+                    unsafe { element_screen_rect(element) }
+                        .map(|rect| (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0))
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(center) = center {
+                    // The pixel path takes this pid's lease itself, under the
+                    // stricter WindowPointer gate.
+                    drop(_mutation_lease);
+                    let frame = match super::px_frame::resolve_or_refuse(wid).await {
+                        Ok(frame) => frame,
+                        Err(refusal) => return refusal,
+                    };
+                    let ratio = match super::screenshot_scale(&self.state, &args, pid, Some(wid)) {
+                        Ok(ratio) => ratio,
+                        Err(refusal) => return refusal,
+                    };
+                    let mut pixel_args = args.clone();
+                    if let Some(object) = pixel_args.as_object_mut() {
+                        object.remove("element_token");
+                        object.remove("element_index");
+                        object.insert(
+                            "x".into(),
+                            ((center.0 - frame.bounds.x) * frame.scale / ratio).into(),
+                        );
+                        object.insert(
+                            "y".into(),
+                            ((center.1 - frame.bounds.y) * frame.scale / ratio).into(),
+                        );
+                    }
+                    return Box::pin(self.invoke_guarded(pixel_args, fast_path)).await;
                 }
             }
 
@@ -2885,6 +2938,17 @@ mod hollow_press_tests {
         assert!(hit_unchanged(&label, Some(label), same));
         assert!(!hit_unchanged(&label, Some(delete_button), same));
         assert!(!hit_unchanged(&label, None, same));
+    }
+
+    #[test]
+    fn only_a_link_without_a_press_is_clicked_instead() {
+        assert!(super::opens_only_on_click("AXLink", &[]));
+        assert!(super::opens_only_on_click(
+            "AXLink",
+            &["AXScrollToVisible".to_owned()]
+        ));
+        assert!(!super::opens_only_on_click("AXLink", &["AXPress".to_owned()]));
+        assert!(!super::opens_only_on_click("AXStaticText", &[]));
     }
 
     #[test]

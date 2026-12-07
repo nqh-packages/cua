@@ -19,6 +19,7 @@ use super::bindings::{
     attr_is_absent, ax_get_window_id, copy_ax_windows, copy_ax_windows_including, copy_bool_attr,
     copy_children, copy_children_limited, copy_element_attr, copy_string_attr,
     focused_element_of_pid, AXUIElementCreateApplication, AXUIElementRef,
+    AXUIElementSetMessagingTimeout,
 };
 use super::snapshot::RetainedElement;
 use crate::windows::{describe_window, resolve_window_owner, WindowOwner};
@@ -276,6 +277,36 @@ unsafe fn windows_with_sheets(app: AXUIElementRef) -> Vec<(u32, Vec<u32>)> {
             row
         })
         .collect()
+}
+
+/// The window `window_id` is attached to as a sheet of one of `pid`'s
+/// windows, or `None` when it is a window of its own. A sheet's own id never
+/// appears in `AXWindows`; two windows claiming one sheet prove nothing.
+pub(crate) fn sheet_parent_window(pid: i32, window_id: u32) -> Option<u32> {
+    // SAFETY: the application element is created and released here; window
+    // and sheet elements are released inside windows_with_sheets.
+    let windows = unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return None;
+        }
+        AXUIElementSetMessagingTimeout(app, super::tree::AX_MESSAGING_TIMEOUT_SECONDS);
+        let windows = windows_with_sheets(app);
+        CFRelease(app as CFTypeRef);
+        windows
+    };
+    sole_sheet_owner(window_id, &windows)
+}
+
+fn sole_sheet_owner(window_id: u32, windows: &[(u32, Vec<u32>)]) -> Option<u32> {
+    let mut owners = windows
+        .iter()
+        .filter(|(owner, sheets)| *owner != window_id && sheets.contains(&window_id))
+        .map(|(owner, _)| *owner);
+    match (owners.next(), owners.next()) {
+        (Some(owner), None) => Some(owner),
+        _ => None,
+    }
 }
 
 fn role_of(element: &RetainedElement) -> Option<String> {
@@ -801,6 +832,16 @@ pub(crate) fn locked_on_screen_siblings(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sheet_has_a_parent_only_when_exactly_one_window_claims_it() {
+        let windows = vec![(10, vec![36034]), (11, vec![])];
+        assert_eq!(super::sole_sheet_owner(36034, &windows), Some(10));
+        assert_eq!(super::sole_sheet_owner(10, &windows), None);
+        assert_eq!(super::sole_sheet_owner(99, &windows), None);
+        let contested = vec![(10, vec![36034]), (11, vec![36034])];
+        assert_eq!(super::sole_sheet_owner(36034, &contested), None);
+    }
+
     use super::{
         count_competing_keyboard_destinations, detached_menu, parentless_menu,
         resolve_owning_window, subtree_contains, AxWindowId, AxWindowRecord, WindowServerRow,
