@@ -8,6 +8,7 @@ Installed as `cua-driver-local`. Fork-only additions on top of upstream (each wi
 - `quit_app`: graceful quit without accessibility.
 - `invoke_menu_extra`: list or invoke an entry of a menu-bar status item without a window.
 - `list_windows` reports `alpha`; on-screen alpha-0 windows capture blank.
+- Links inside text are indexed as `AXLink` and a token click opens them; a sheet's capture is the sheet alone (display filter + source rect); iPhone Mirroring is a key forwarder (`IPHONE_MIRRORING_REQUIRES_FOREGROUND_HID`).
 
 ## Feedback from agents
 
