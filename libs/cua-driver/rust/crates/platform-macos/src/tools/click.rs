@@ -3133,7 +3133,7 @@ mod tests {
     }
 }
 
-fn menu_button_action(ax_action: &'static str, role: &str, advertised: &[String]) -> &'static str {
+fn menu_button_action<'a>(ax_action: &'a str, role: &str, advertised: &[String]) -> &'a str {
     if ax_action == "AXPress"
         && role == "AXMenuButton"
         && advertised.iter().any(|action| action == "AXShowMenu")

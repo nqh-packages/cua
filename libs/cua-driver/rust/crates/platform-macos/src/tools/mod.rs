@@ -14,7 +14,6 @@ mod drag;
 mod get_window_state;
 mod hotkey;
 mod invoke_menu;
-mod agent_display;
 mod display_recording;
 mod invoke_menu_extra;
 mod kill_app;
