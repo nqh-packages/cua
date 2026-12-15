@@ -310,7 +310,7 @@ pub(crate) fn sheet_parent_window(pid: i32, window_id: u32) -> Option<u32> {
             return None;
         }
         AXUIElementSetMessagingTimeout(app, super::tree::AX_MESSAGING_TIMEOUT_SECONDS);
-        let windows = windows_with_sheets(app);
+        let windows = windows_with_sheets(app, pid);
         CFRelease(app as CFTypeRef);
         windows
     };

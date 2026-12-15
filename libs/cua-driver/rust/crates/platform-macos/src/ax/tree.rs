@@ -1652,7 +1652,7 @@ mod tests {
             assert_eq!(kept.custom[0].raw, archive);
             assert!(keeps_row(
                 role,
-                is_addressable(!kept.is_empty(), false),
+                is_addressable(!kept.is_empty(), false, role),
                 false,
                 false
             ));
