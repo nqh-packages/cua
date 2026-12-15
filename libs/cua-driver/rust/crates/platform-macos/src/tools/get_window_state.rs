@@ -37,7 +37,7 @@ pub(crate) const WALK_LIMITS: cua_driver_core::walk_defaults::WalkLimits =
 fn def() -> &'static ToolDef {
     DEF.get_or_init(|| ToolDef {
         name: "get_window_state".into(),
-        description: "Snapshot a window: the accessibility tree plus a screenshot. By default the tree is ONE compact Markdown rendering (`tree_format:\"markdown\"`): a row `[N]` is addressed with `element_token` `<snapshot_id>:N`, where `snapshot_id` is in the response header and in structuredContent. `tree_format:\"elements\"` returns the structured `elements` array instead (`element_index`, `element_token`, `role`, `label`, `value`, `actions`, `url` on links, `frame`, `parent_index`, `depth`); `\"both\"` returns both (about twice the size). Pass the token to click, type_text, press_key, etc.\n\
+        description: "Snapshot a window: the accessibility tree plus a screenshot. By default the tree is ONE compact Markdown rendering (`tree_format:\"markdown\"`): a row `[N]` is addressed with `element_token` `<snapshot_id>:N`, where `snapshot_id` is in the response header and in structuredContent. `tree_format:\"elements\"` returns the structured `elements` array instead (`element_index`, `element_token`, `role`, `label`, `value`, `actions`, `url` on links, `automation_id` from `AXIdentifier`, `frame`, `parent_index`, `depth`); `\"both\"` returns both (about twice the size). Pass the token to click, type_text, press_key, etc.\n\
             \n\
             START NARROW: a read walks at most 250 nodes by default (or the saved `get_window_state.max_elements` from `set_config`; `get_config` shows it) and says `Tree truncated at max_elements=…` (`truncated:true`) when it stops; raise `max_elements`, or use `query` (case-insensitive substring, `a|b` for either; matching rows plus ancestors, or a `0 of N elements match` line) and `max_depth`. Indices and tokens stay valid for the whole snapshot. `verbose:true` adds `_note` and the full `background_input` report; `full_output:true` restores the previous full response (both representations, all metadata, ≤2 000 nodes).\n\
             \n\
@@ -45,7 +45,7 @@ fn def() -> &'static ToolDef {
             \n\
             A new snapshot of the same (pid, window_id) replaces this session's previous one and stales its tokens (`invalidated_snapshot_ids`); another session's read leaves them valid. `include_screenshot:false` returns the tree only and keeps the last screenshot's pixel frame while the window keeps its size; `include_accessibility_tree:false` returns only the screenshot and keeps the current snapshot's rows and tokens valid (use it, not `max_elements:1`, when you just need to look); adding `display_only:true` (live previews) also leaves the pixel frame alone. The tree can lie on some surfaces (Electron, Catalyst, virtualized rows with `h:1` frames): cross-check the screenshot, and use pixel x,y at action time only for elements missing from the tree.\n\
             \n\
-            Refusals: `window_id_not_found`; `window_owner_pid_mismatch` names the real `owner_pid` (sandboxed Open/Save panels belong to a panel service). `degraded_reason` `ax_window_unresolved` or `ax_app_launching` (the latter with `truncation_reason: app_lookup_timeout`) means an empty tree: re-snapshot, or act with `delivery_mode:\"foreground\"`. `degraded_reason` `app_unresponsive` (with `truncation_reason: app_unresponsive`) means the app's main thread stopped answering accessibility: no input can reach it, so wait and re-snapshot. Closed menus are never read (opening one runs app code); the menu bar lists its titles, an open menu lists its items, and `invoke_menu` runs a menu path. `degraded_reason` `screen_locked` means the screen saver, display sleep or a lock hid every window from accessibility: wake and unlock the Mac, then re-snapshot; foreground input would reach the lock screen. `px_frame_mismatch` / `px_capture_unavailable` omit the unprovable screenshot; the AX payload stays valid.".into(),
+            Refusals: `window_id_not_found` reports whether the requested pid still exists (`stale_pid_alive`); if false, call `list_windows` without that pid to refresh both IDs. `window_owner_pid_mismatch` names the real `owner_pid` (sandboxed Open/Save panels belong to a panel service). `degraded_reason` `ax_window_unresolved` or `ax_app_launching` (the latter with `truncation_reason: app_lookup_timeout`) means an empty tree: re-snapshot, or act with `delivery_mode:\"foreground\"`; on an app's own popup (a menu in its own window), `ax_host_window_id` names the window whose tree holds the popup's elements: snapshot that window. `degraded_reason` `app_unresponsive` (with `truncation_reason: app_unresponsive`) means the app's main thread stopped answering accessibility: no input can reach it, so wait and re-snapshot. Closed menus are never read (opening one runs app code); the menu bar lists its titles, an open menu lists its items, and `invoke_menu` runs a menu path. `degraded_reason` `screen_locked` means the screen saver, display sleep or a lock hid every window from accessibility: wake and unlock the Mac, then re-snapshot; foreground input would reach the lock screen. `px_frame_mismatch` / `px_capture_unavailable` omit the unprovable screenshot; the AX payload stays valid.".into(),
         input_schema: cua_driver_core::window_state_view::extend_input_schema(serde_json::json!({
             "type": "object",
             "required": ["pid", "window_id"],
@@ -182,6 +182,21 @@ fn off_space_staleness_note(
     )
 }
 
+/// A Chromium or Electron app that accepted the accessibility opt-in but has
+/// not built its page tree yet shows browser chrome only. A freshly launched
+/// Chrome can take over a minute (#7698); say so instead of returning a
+/// chrome-only tree with no explanation. Only a read that walked the tree
+/// gets the note.
+fn web_content_pending_note(tree_read: bool, pending: bool) -> Option<&'static str> {
+    (tree_read && pending).then_some(
+        "This app has not exposed its page content to accessibility yet, so the tree \
+         holds browser chrome only (toolbar, address bar, menus). The driver asked it \
+         to build the page tree and checks again on every read; a freshly launched \
+         browser can take over a minute. To get page content at once, relaunch the \
+         app with --force-renderer-accessibility.",
+    )
+}
+
 /// Bundled frameworks of apps that draw with their own renderer, which can stop
 /// painting while the window is not visible: ANGLE (Chromium-based apps,
 /// WeChat), Electron, CEF and Qt.
@@ -234,6 +249,7 @@ fn chromium_browser_window(pid: i32) -> bool {
                     | "thorium"
                     | "iridium"
                     | "yandex"
+                    | "helium"
             )
         })
 }
@@ -395,7 +411,7 @@ impl Tool for GetWindowStateTool {
         let max_depth = view
             .max_depth(&args, WALK_LIMITS, walk_defaults, observation_only)
             .unwrap_or(crate::ax::tree::DEFAULT_MAX_DEPTH);
-        let timeout_ms = cua_driver_core::tool_schema::resolve_timeout_ms(args.get("timeout_ms"));
+        let timeout_ms = walk_defaults.resolve_timeout(args.get("timeout_ms"), None);
 
         // Start the screenshot grab before the tree walk so the two overlap:
         // ScreenCaptureKit and the accessibility walk use independent system
@@ -913,21 +929,24 @@ impl Tool for GetWindowStateTool {
                 ax_window_count,
                 ax_windows_error,
             } => {
+                // An app's own popup (a menu in its own borderless window) is
+                // held in the tree of the window that opened it (#7672).
+                let host = crate::ax::popup_host::popup_host_window_bounded(pid, window_id).await;
                 structured["degraded"] = serde_json::json!(true);
                 structured["degraded_reason"] = serde_json::json!(ax_window_unresolved_reason(
                     window_id,
                     pid,
                     ax_window_count,
                     ax_windows_error,
+                    host,
                 ));
                 structured["escalation"] = serde_json::json!({
                     "recommended": "foreground",
-                    "reason": "observation-only: the screenshot in this response IS the \
-                               requested window, but background input (including px) is \
-                               refused while its AX surface is unresolved — events could \
-                               reach a same-process sibling window. Re-snapshot after the \
-                               app settles, or act with delivery_mode:\"foreground\"."
+                    "reason": ax_window_unresolved_escalation(host),
                 });
+                if let Some(host) = host {
+                    structured["ax_host_window_id"] = serde_json::json!(host);
+                }
             }
         }
         // Additive read-only `background_input` capability section (macOS
@@ -1016,6 +1035,13 @@ impl Tool for GetWindowStateTool {
             );
         if let Some(note) = off_space_staleness_note(on_current_space, chromium, own_renderer) {
             structured["off_space_staleness"] = serde_json::json!(note);
+            content.push(Content::text(note));
+        }
+        if let Some(note) = web_content_pending_note(
+            tree_result.is_some(),
+            crate::ax::enablement::web_content_pending(pid),
+        ) {
+            structured["web_content_pending"] = serde_json::json!(note);
             content.push(Content::text(note));
         }
         cua_driver_core::window_inspection::mark_browser_chrome_capture_coverage(
@@ -1119,20 +1145,31 @@ fn window_scope_refusal(
     match scope {
         // Resolved, or resolvable-as-degraded — the caller gets a response.
         WindowScope::Matched | WindowScope::AxUnresolved { .. } => None,
-        WindowScope::NotFound => Some(
-            ToolResult::error(format!(
-                "window_id {window_id} is not a live window (closed, or the id is stale). \
-                 Refusing to return an accessibility tree, because the elements reachable \
-                 under pid {pid} belong to other surfaces — not to the window you asked \
-                 for. Call list_windows for current window_ids."
-            ))
-            .with_structured(serde_json::json!({
-                "code": "window_id_not_found",
-                "pid": pid,
-                "window_id": window_id,
-                "suggestion": "call list_windows for current window_ids; the window may have closed"
-            })),
-        ),
+        WindowScope::NotFound => {
+            // PID existence is a point-in-time observation, not proof of app identity.
+            let alive = super::process_exists(pid);
+            let suggestion = if alive {
+                format!("Call list_windows with pid={pid} for current window_ids.")
+            } else {
+                format!(
+                    "No process was found for pid {pid}. Call list_windows without the old pid \
+                     and select the app's current pid and window_id."
+                )
+            };
+            Some(
+                ToolResult::error(format!(
+                    "window_id {window_id} is not a live window (closed, or the id is stale). \
+                     Refusing to return another window's accessibility tree. {suggestion}"
+                ))
+                .with_structured(serde_json::json!({
+                    "code": "window_id_not_found",
+                    "pid": pid,
+                    "window_id": window_id,
+                    "stale_pid_alive": alive,
+                    "suggestion": suggestion,
+                })),
+            )
+        }
         WindowScope::OwnerPidMismatch {
             owner_pid,
             owner_app_name,
@@ -1239,6 +1276,7 @@ fn ax_window_unresolved_reason(
     pid: i32,
     ax_window_count: usize,
     ax_windows_error: Option<crate::ax::bindings::AXError>,
+    host_window_id: Option<u32>,
 ) -> String {
     let evidence = match ax_windows_error {
         Some(error) => format!(
@@ -1250,12 +1288,38 @@ fn ax_window_unresolved_reason(
              CGWindowID"
         ),
     };
-    format!(
+    let unresolved = format!(
         "ax_window_unresolved: window_id {window_id} exists and is owned by pid {pid}, but \
          {evidence}. The tree is returned EMPTY on purpose: the accessibility elements \
          reachable under this pid belong to other surfaces (the menu bar, other windows), \
          not to the requested window, so presenting them would misground the next action."
-    )
+    );
+    match host_window_id {
+        Some(host) => format!(
+            "{unresolved} This window is a popup of the app whose elements are in the tree \
+             of window_id {host} (ax_host_window_id): call get_window_state with window_id \
+             {host} and act on the popup's items by element_token."
+        ),
+        None => unresolved,
+    }
+}
+
+/// The `escalation.reason` of an unresolved window, naming the window whose
+/// tree holds it when the window is one of the app's own popups.
+fn ax_window_unresolved_escalation(host_window_id: Option<u32>) -> String {
+    let refused = "observation-only: the screenshot in this response IS the requested \
+                   window, but background input (including px) is refused while its AX \
+                   surface is unresolved — events could reach a same-process sibling window.";
+    match host_window_id {
+        Some(host) => format!(
+            "{refused} Its elements are in window_id {host}'s tree: snapshot that window and \
+             act by element_token, or act with delivery_mode:\"foreground\"."
+        ),
+        None => format!(
+            "{refused} Re-snapshot after the app settles, or act with \
+             delivery_mode:\"foreground\"."
+        ),
+    }
 }
 
 /// Render the actionable nodes from the AX walk into the
@@ -1310,6 +1374,7 @@ pub(crate) fn build_observations(
             (label.is_some() || value.is_some()).then(|| cua_driver_contract::WindowObservation {
                 role: node.role.clone(),
                 depth: node.depth as u32,
+                automation_id: node.identifier.clone().filter(|id| !id.is_empty()),
                 label,
                 value,
                 frame: node
@@ -1324,13 +1389,14 @@ pub(crate) fn build_observations(
 
 fn element_entry(node: &crate::ax::tree::AXNode, snapshot_id: Option<u32>) -> serde_json::Value {
     // `label` is a best-effort human-readable string: title first,
-    // then description, then value, then identifier. Mirrors what
-    // a human reading the markdown row would call this element.
+    // then description, then value, then placeholder, then identifier.
+    // Mirrors what a human reading the markdown row would call this element.
     let label = node
         .title
         .clone()
         .or_else(|| node.description.clone())
         .or_else(|| node.value.clone())
+        .or_else(|| crate::ax::tree::shown_placeholder(node).map(str::to_owned))
         .or_else(|| node.identifier.clone());
     let frame = node
         .frame
@@ -1350,6 +1416,9 @@ fn element_entry(node: &crate::ax::tree::AXNode, snapshot_id: Option<u32>) -> se
             entry["element_token"] =
                 serde_json::json!(cua_driver_core::element_token::token_for(sid, idx));
         }
+    }
+    if let Some(id) = node.identifier.as_deref().filter(|id| !id.is_empty()) {
+        entry["automation_id"] = serde_json::Value::String(id.to_owned());
     }
     if let Some(label) = label {
         entry["label"] = serde_json::Value::String(label);
@@ -1434,9 +1503,9 @@ fn element_entry(node: &crate::ax::tree::AXNode, snapshot_id: Option<u32>) -> se
     if node.in_web_content {
         entry["in_web_content"] = serde_json::Value::Bool(true);
     }
-    // A link's navigation target (AXURL). Without it a caller reading
-    // web content could see a link's text but not where it leads, and
-    // would have to press it to find out.
+    // AXURL: a link's navigation target, so a caller sees where it leads
+    // without pressing it, or a web area's document URL, so a caller can
+    // tell which tab's page the tree shows.
     if let Some(url) = node.url.clone() {
         entry["url"] = serde_json::Value::String(url);
     }
@@ -1477,14 +1546,21 @@ mod window_scope_contract_tests {
     }
 
     #[test]
-    fn stale_window_id_is_a_structured_not_found() {
-        let s = structured(
-            window_scope_refusal(800, 67340, &WindowScope::NotFound).expect("must refuse"),
-        );
-        assert_eq!(s["code"], "window_id_not_found");
-        assert_eq!(s["pid"], 800);
-        assert_eq!(s["window_id"], 67340);
-        assert!(s["suggestion"].as_str().unwrap().contains("list_windows"));
+    fn stale_window_id_reports_whether_the_requested_pid_still_exists() {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let exited = child.id() as i32;
+        child.wait().unwrap();
+
+        for (pid, alive) in [(std::process::id() as i32, true), (exited, false)] {
+            let s = structured(
+                window_scope_refusal(pid, 67340, &WindowScope::NotFound).expect("must refuse"),
+            );
+            assert_eq!(s["code"], "window_id_not_found");
+            assert_eq!(s["pid"], pid);
+            assert_eq!(s["window_id"], 67340);
+            assert_eq!(s["stale_pid_alive"], alive);
+            assert!(s["suggestion"].as_str().unwrap().contains("list_windows"));
+        }
     }
 
     /// Issue #2237's reported case: TextEdit's Open panel window belongs to the
@@ -1569,10 +1645,27 @@ mod window_scope_contract_tests {
                 ax_windows_error: error
             }
         );
-        let reason = ax_window_unresolved_reason(800, 11, 0, error);
+        let reason = ax_window_unresolved_reason(800, 11, 0, error, None);
         assert!(reason.contains("AXError -25204 (kAXErrorCannotComplete)"));
         assert!(!reason.contains("none of the 0 AXWindow"));
-        assert!(ax_window_unresolved_reason(800, 11, 2, None).contains("none of the 2 AXWindow"));
+        assert!(
+            ax_window_unresolved_reason(800, 11, 2, None, None).contains("none of the 2 AXWindow")
+        );
+    }
+
+    /// #7672: an app's own popup window resolves to no AXWindow, but its
+    /// elements are in another window's tree. The reason and the escalation
+    /// name that window so the agent snapshots it instead of the empty popup.
+    #[test]
+    fn an_unresolved_popup_names_the_window_whose_tree_holds_it() {
+        let reason = ax_window_unresolved_reason(501, 11, 1, None, Some(77));
+        assert!(reason.starts_with("ax_window_unresolved: window_id 501"));
+        assert!(reason.contains("tree of window_id 77 (ax_host_window_id)"));
+        assert!(reason.contains("get_window_state with window_id 77"));
+        assert!(ax_window_unresolved_escalation(Some(77)).contains("window_id 77's tree"));
+        let plain = ax_window_unresolved_reason(501, 11, 1, None, None);
+        assert!(!plain.contains("ax_host_window_id"));
+        assert!(ax_window_unresolved_escalation(None).contains("Re-snapshot after the app settles"));
     }
 
     /// A window that exists before its app answers accessibility is not an
@@ -1929,6 +2022,15 @@ mod tests {
     }
 
     #[test]
+    fn only_a_tree_read_of_a_pending_web_app_gets_the_page_tree_note() {
+        let note = web_content_pending_note(true, true).unwrap();
+        assert!(note.contains("--force-renderer-accessibility"));
+        assert!(note.contains("checks again on every read"));
+        assert!(web_content_pending_note(false, true).is_none());
+        assert!(web_content_pending_note(true, false).is_none());
+    }
+
+    #[test]
     fn an_off_space_own_renderer_window_gets_a_pixels_only_note() {
         let note = off_space_staleness_note(Some(false), false, true).unwrap();
         assert!(note.contains("accessibility tree is the better signal but can lag too"));
@@ -2112,6 +2214,57 @@ mod tests {
                 "frame": {"x": 10.0, "y": 20.0, "w": 30.0, "h": 40.0},
                 "parent_index": 0
             })
+        );
+    }
+
+    #[test]
+    fn rows_carry_their_ax_identifier_as_automation_id() {
+        // Two labels that read alike apart from their text: the identifier
+        // tells a caller which one is the staff id.
+        let mut caption = node(
+            None,
+            "AXStaticText",
+            Some("Agent:"),
+            1,
+            Some(0),
+            None,
+            vec![],
+        );
+        caption.identifier = Some(String::new());
+        let mut agent = node(
+            None,
+            "AXStaticText",
+            Some("RP-20417"),
+            1,
+            Some(0),
+            None,
+            vec![],
+        );
+        agent.identifier = Some("lblAgent".into());
+        let mut field = node(
+            Some(0),
+            "AXTextField",
+            Some("Return"),
+            1,
+            None,
+            None,
+            vec![],
+        );
+        field.identifier = Some("dtReturn".into());
+        let nodes = vec![field, caption, agent];
+
+        let elements = build_elements_array_with_token(&nodes, Some(3));
+        assert_eq!(elements[0]["automation_id"], "dtReturn");
+
+        let observations = build_observations(&nodes);
+        assert_eq!(
+            observations[0].automation_id, None,
+            "an empty identifier is absent"
+        );
+        assert_eq!(observations[1].automation_id.as_deref(), Some("lblAgent"));
+        assert_eq!(
+            serde_json::to_value(&observations[1]).unwrap()["automation_id"],
+            "lblAgent"
         );
     }
 
@@ -2430,6 +2583,29 @@ mod tests {
         nodes[0].value = Some(String::new());
         let entry = &build_elements_array_with_token(&nodes, None)[0];
         assert!(entry.get("value").is_none(), "empty value must be omitted");
+    }
+
+    #[test]
+    fn elements_report_placeholder_apart_from_the_value() {
+        // #3786: an empty field's hint is its own field, never its `value`.
+        let mut nodes = vec![
+            node(Some(0), "AXTextField", None, 0, None, None, vec![]),
+            node(Some(1), "AXTextField", None, 0, None, None, vec![]),
+        ];
+        nodes[0].placeholder = Some("Type here…".into());
+        nodes[1].value = Some("hello".into());
+        let elements = build_elements_array_with_token(&nodes, None);
+        assert!(
+            elements[0].get("value").is_none(),
+            "an empty field has no value"
+        );
+        assert_eq!(elements[0]["placeholder"], "Type here…");
+        assert_eq!(
+            elements[0]["label"], "Type here…",
+            "the hint still names it"
+        );
+        assert_eq!(elements[1]["value"], "hello");
+        assert!(elements[1].get("placeholder").is_none());
     }
 
     #[test]

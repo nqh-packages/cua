@@ -1814,6 +1814,11 @@ fn shared_case_with_native_hyprland(
             ("electron", "right_click" | "double_click" | "drag", _) => {
                 vec![RefusalCode::BackgroundOccluded]
             }
+            // An indexed scroll container is scrolled through UIA's ScrollPattern
+            // with the host shielded from self-activation, so it is delivered
+            // (and the focus sentinel proves nothing moved). A pixel-addressed
+            // scroll has no such route and stays refused.
+            ("electron", "scroll", Targeting::Ax) => Vec::new(),
             (
                 "electron",
                 "type_text" | "type_submit" | "press_key" | "hotkey" | "scroll" | "editor_save",
@@ -2094,6 +2099,15 @@ fn run_browser_tool_roundtrip(fixture: &mut Fixture) -> Observation {
         .expect("active tab_id")
         .to_owned();
 
+    let active_tab = format!("tab_id={tab_id} active=true ");
+    assert!(
+        bind.text()
+            .lines()
+            .any(|line| line.starts_with(&active_tab)),
+        "bind text must expose the active tab used for the next snapshot: {}",
+        bind.text()
+    );
+
     let first_snapshot = fixture.driver.call(
         "get_browser_state",
         serde_json::json!({
@@ -2148,7 +2162,7 @@ fn run_browser_tool_roundtrip(fixture: &mut Fixture) -> Observation {
     );
     assert_eq!(
         typed.action_effect(),
-        Some("unverifiable"),
+        Some("confirmed"),
         "browser type failed: {}",
         typed.raw
     );

@@ -159,7 +159,7 @@ const TOPICS: &[Topic] = &[
             on(
                 Platform::Macos,
                 "MACOS.md",
-                "Menus opened in the background keep the user's keyboard",
+                "Menus are not opened in a covered background window",
             ),
             on(
                 Platform::Windows,
@@ -387,9 +387,12 @@ impl Tool for GetGuideTool {
                     .iter()
                     .map(|(file, heading)| json!({"file": file, "heading": heading}))
                     .collect();
-                ToolResult::text(guide.text).with_structured(json!({
+                // Clients that show `structuredContent` instead of the text
+                // block (and `cua-driver call`) need the guide itself here.
+                ToolResult::text(guide.text.clone()).with_structured(json!({
                     "topic": guide.topic,
                     "platform": guide.platform.label(),
+                    "text": guide.text,
                     "sources": sources,
                     "topics": names,
                 }))
@@ -497,6 +500,15 @@ mod tests {
     }
 
     #[test]
+    fn windows_permissions_explain_autostart_elevation() {
+        let permissions = guide_for("permissions", Platform::Windows).unwrap().text;
+        let text = permissions.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("per-user autostart task requires an elevated process"));
+        assert!(text.contains("`RunLevel=Highest`"));
+        assert!(text.contains("requests UAC elevation to run `cua-driver autostart enable`"));
+    }
+
+    #[test]
     fn windows_permissions_say_how_to_start_a_program_that_needs_admin_rights() {
         // #6386: `launch_app` never elevates, so the guide must give the route.
         let permissions = guide_for("permissions", Platform::Windows).unwrap().text;
@@ -568,6 +580,7 @@ mod tests {
         let structured = result.structured_content.unwrap();
         assert_eq!(structured["topic"], "batching");
         assert_eq!(structured["sources"][0]["file"], "WORKFLOW.md");
+        assert_eq!(structured["text"], text.as_str());
     }
 
     #[test]
