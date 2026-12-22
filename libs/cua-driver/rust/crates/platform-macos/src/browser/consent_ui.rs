@@ -887,6 +887,7 @@ mod tests {
             current_space_id: None,
             on_current_space: Some(true),
             space_ids: None,
+            alpha: 1.0,
         };
         assert_eq!(
             consent_surface_ids([window(8, "", 0), window(9, "", 3)], 42, 7),
