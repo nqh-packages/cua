@@ -229,14 +229,21 @@ fn owning_pid(properties: &Properties, announced: Option<u32>) -> anyhow::Result
     announced.context("KWin omitted pid")
 }
 
+#[derive(Clone)]
+struct PopupRecord {
+    owner: String,
+    pid: u32,
+}
+
 #[derive(Default)]
 struct WindowIds {
     uuids: Vec<String>,
+    popup_owners: HashMap<u64, PopupRecord>,
 }
 
 impl WindowIds {
     fn id_for(&mut self, uuid: &str) -> anyhow::Result<u64> {
-        let index = match self.uuids.iter().position(|known| known == uuid) {
+        let index = match self.uuids.iter().position(|known| same_uuid(known, uuid)) {
             Some(index) => index,
             None => {
                 self.uuids.push(uuid.to_owned());
@@ -262,6 +269,23 @@ impl WindowIds {
 fn ids() -> &'static Mutex<WindowIds> {
     static IDS: OnceLock<Mutex<WindowIds>> = OnceLock::new();
     IDS.get_or_init(|| Mutex::new(WindowIds::default()))
+}
+
+static SESSION_RECOGNIZED: OnceLock<()> = OnceLock::new();
+
+pub(crate) fn mark_session_recognized() {
+    let _ = SESSION_RECOGNIZED.set(());
+}
+
+/// Whether this session is confirmed to be KWin (either previously enumerated
+/// via KWin or `XDG_CURRENT_DESKTOP` explicitly names `KDE`).
+pub(crate) fn is_confirmed_session() -> bool {
+    SESSION_RECOGNIZED.get().is_some()
+        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop
+                .split(':')
+                .any(|name| name.trim().eq_ignore_ascii_case("kde"))
+        })
 }
 
 /// Whether this session could be KWin, so other compositors skip its probes.
@@ -296,7 +320,42 @@ pub(crate) fn known_id_for(uuid: &str) -> Option<u64> {
     ids().lock().ok()?.known_id(uuid)
 }
 
-fn listed(window_id: u64) -> bool {
+/// The verified owning top-level UUID for a KWin popup handle, if `window_id`
+/// was enumerated as a popup.
+pub(crate) fn popup_owner(window_id: u64) -> Option<String> {
+    ids()
+        .lock()
+        .ok()?
+        .popup_owners
+        .get(&window_id)
+        .map(|record| record.owner.clone())
+}
+
+/// `windows` without KWin popups: a menu or tooltip belongs to a window and is
+/// never the one a caller means by naming only its application.
+pub(crate) fn without_popups(mut windows: Vec<WindowInfo>) -> Vec<WindowInfo> {
+    windows.retain(|window| popup_owner(window.xid).is_none());
+    windows
+}
+
+#[cfg(test)]
+pub(crate) fn register_window(uuid: &str) -> u64 {
+    ids().lock().unwrap().id_for(uuid).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn register_popup(uuid: &str, owner: &str) -> u64 {
+    let id = register_window(uuid);
+    let mut registry = ids().lock().unwrap();
+    let record = PopupRecord {
+        owner: owner.into(),
+        pid: 7,
+    };
+    registry.popup_owners.insert(id, record);
+    id
+}
+
+pub(crate) fn listed(window_id: u64) -> bool {
     ids()
         .lock()
         .is_ok_and(|ids| ids.uuid_for(window_id).is_some())
@@ -411,6 +470,88 @@ fn on_current_activity(properties: &Properties, current: Option<&str>) -> anyhow
         || current.is_some_and(|current| activities.iter().any(|id| id == current)))
 }
 
+#[derive(serde::Deserialize)]
+struct Popup {
+    uuid: String,
+    parent: String,
+    pid: u32,
+    stacking: i64,
+}
+
+impl Popup {
+    fn matches(&self, properties: &Properties) -> bool {
+        self.pid != 0
+            && !same_uuid(&self.uuid, &self.parent)
+            && text(properties, "uuid").is_ok_and(|id| same_uuid(id, &self.uuid))
+            && owning_pid(properties, Some(self.pid)).ok() == Some(self.pid)
+            && properties
+                .get("hasTransientParent")
+                // KWin 6.3/6.6 omit this field. GetPopups verified the chain.
+                .is_none_or(|v| bool::try_from(v).ok() == Some(true))
+    }
+}
+
+fn popup_z_index(top_level_stacking_len: usize, stacking: i64) -> usize {
+    top_level_stacking_len.saturating_add(usize::try_from(stacking).unwrap_or(0))
+}
+
+// Address the compositor's already verified unique owner directly. Older
+// helpers have no GetPopups method and keep normal top-level enumeration.
+async fn popups(connection: &zbus::Connection, owner: &str) -> anyhow::Result<Vec<Popup>> {
+    let proxy = zbus::Proxy::new(
+        connection,
+        owner,
+        "/org/cua/KWinTarget",
+        "org.cua.KWinTarget",
+    )
+    .await?;
+    let json: String = proxy.call("GetPopups", &()).await?;
+    Ok(serde_json::from_str(&json)?)
+}
+
+async fn capture_pid(
+    connection: &zbus::Connection,
+    owner: &str,
+    uuid: &str,
+    properties: &Properties,
+    announced: Option<u32>,
+    stored: Option<&PopupRecord>,
+) -> anyhow::Result<u32> {
+    let Some(record) = stored else {
+        return owning_pid(properties, announced);
+    };
+    // Enumeration identifies a popup, but only the current helper can prove
+    // that it still belongs to the same active top-level.
+    popups(connection, owner)
+        .await?
+        .into_iter()
+        .find(|popup| {
+            same_uuid(&popup.uuid, uuid)
+                && same_uuid(&popup.parent, &record.owner)
+                && popup.pid == record.pid
+                && popup.matches(properties)
+        })
+        .map(|popup| popup.pid)
+        .context("KWin popup ownership no longer verified")
+}
+
+fn minimized(properties: &Properties) -> anyhow::Result<bool> {
+    Ok(bool::try_from(
+        properties
+            .get("minimized")
+            .context("KWin omitted minimized")?,
+    )?)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The KWin window is minimized and its last image may be stale.")]
+pub(crate) struct WindowMinimized;
+
+fn require_unminimized(properties: &Properties) -> anyhow::Result<()> {
+    ensure!(!minimized(properties)?, WindowMinimized);
+    Ok(())
+}
+
 pub fn list_windows() -> anyhow::Result<Vec<WindowInfo>> {
     let (uuids, stacking) = window_snapshot(Connection::connect_to_env()?)?;
     let pids = window_pids(Connection::connect_to_env()?, &uuids)?;
@@ -455,20 +596,20 @@ pub fn list_windows() -> anyhow::Result<Vec<WindowInfo>> {
                     .context("KWin omitted desktops")?
                     .try_clone()?,
             )?;
-            let minimized = bool::try_from(
-                properties
-                    .get("minimized")
-                    .context("KWin omitted minimized")?,
-            )?;
-            windows.push(WindowInfo {
-                xid: ids()
+            let xid = {
+                let mut registry = ids()
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("KWin id registry poisoned"))?
-                    .id_for(&uuid)?,
+                    .map_err(|_| anyhow::anyhow!("KWin id registry poisoned"))?;
+                let id = registry.id_for(&uuid)?;
+                registry.popup_owners.remove(&id);
+                id
+            };
+            windows.push(WindowInfo {
+                xid,
                 pid: owning_pid(&properties, pids.get(&uuid).copied()).ok(),
                 app_name: text(&properties, "resourceClass")?.to_owned(),
                 title: text(&properties, "caption")?.to_owned(),
-                is_on_screen: !minimized
+                is_on_screen: !minimized(&properties)?
                     && width > 0
                     && height > 0
                     && (desktops.is_empty() || desktops.contains(&desktop))
@@ -476,6 +617,71 @@ pub fn list_windows() -> anyhow::Result<Vec<WindowInfo>> {
                 z_index: stacking.get(&uuid).copied(),
                 x: coordinate(&properties, "x")?.round() as i32,
                 y: coordinate(&properties, "y")?.round() as i32,
+                width,
+                height,
+            });
+        }
+        let top_level_count = windows.len();
+        for popup in popups(&connection, &owner).await.unwrap_or_default() {
+            let Some(parent_id) = known_id_for(&popup.parent) else {
+                continue;
+            };
+            let Some(parent) = windows[..top_level_count]
+                .iter()
+                .find(|win| win.xid == parent_id && win.pid == Some(popup.pid) && win.is_on_screen)
+            else {
+                continue;
+            };
+            if popup.pid == 0
+                || known_id_for(&popup.uuid)
+                    .is_some_and(|id| windows.iter().any(|win| win.xid == id))
+            {
+                continue;
+            }
+            let Ok(properties) = info(&connection, &owner, &popup.uuid).await else {
+                continue;
+            };
+            if !popup.matches(&properties) {
+                continue;
+            }
+            let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                coordinate(&properties, "x"),
+                coordinate(&properties, "y"),
+                coordinate(&properties, "width"),
+                coordinate(&properties, "height"),
+            ) else {
+                continue;
+            };
+            if w <= 0. || h <= 0. {
+                continue;
+            }
+            let (width, height) = (w.round() as u32, h.round() as u32);
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let xid = {
+                let mut registry = ids()
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("KWin id registry poisoned"))?;
+                let id = registry.id_for(&popup.uuid)?;
+                registry.popup_owners.insert(
+                    id,
+                    PopupRecord {
+                        owner: popup.parent,
+                        pid: popup.pid,
+                    },
+                );
+                id
+            };
+            windows.push(WindowInfo {
+                xid,
+                pid: Some(popup.pid),
+                app_name: parent.app_name.clone(),
+                title: format!("Popup of {}", parent.title),
+                is_on_screen: true,
+                z_index: Some(popup_z_index(stacking.len(), popup.stacking)),
+                x: x.round() as i32,
+                y: y.round() as i32,
                 width,
                 height,
             });
@@ -504,6 +710,11 @@ pub fn activate(window_id: u64, pid: Option<u32>) -> anyhow::Result<()> {
             .any(|window| window.xid == window_id && pid.is_none_or(|pid| window.pid == Some(pid))),
         "foreground_unavailable: window {window_id} no longer exists or belongs to another process"
     );
+    // The fresh listing proves a popup's exact parent is still active. Raising
+    // that parent again can dismiss the popup. Input is still gated to its UUID.
+    if popup_owner(window_id).is_some() {
+        return Ok(());
+    }
     let plasma = Plasma::connect(Connection::connect_to_env()?)
         .context("foreground_unavailable: KWin window management protocol unavailable")?;
     request_active(plasma, uuid)
@@ -536,11 +747,16 @@ fn request_active(mut plasma: Plasma, uuid: String) -> anyhow::Result<()> {
 }
 
 pub fn capture(window_id: u64, pid: Option<u32>) -> anyhow::Result<Vec<u8>> {
-    let uuid = ids()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("KWin id registry poisoned"))?
-        .uuid_for(window_id)
-        .context("KWin window was not enumerated in this connection")?;
+    let (uuid, stored_popup) = {
+        let registry = ids()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("KWin id registry poisoned"))?;
+        let uuid = registry
+            .uuid_for(window_id)
+            .context("KWin window was not enumerated in this connection")?;
+        let stored_popup = registry.popup_owners.get(&window_id).cloned();
+        (uuid, stored_popup)
+    };
     let announced = window_pids(Connection::connect_to_env()?, std::slice::from_ref(&uuid))?
         .get(&uuid)
         .copied();
@@ -558,11 +774,20 @@ pub fn capture(window_id: u64, pid: Option<u32>) -> anyhow::Result<Vec<u8>> {
             same_uuid(text(&before, "uuid")?, &uuid),
             "KWin window identity mismatch"
         );
-        let actual_pid = owning_pid(&before, announced)?;
+        let actual_pid = capture_pid(
+            &connection,
+            &owner,
+            &uuid,
+            &before,
+            announced,
+            stored_popup.as_ref(),
+        )
+        .await?;
         ensure!(
             pid.is_none_or(|pid| pid == actual_pid),
             "KWin window PID mismatch"
         );
+        require_unminimized(&before)?;
         let (result, mut reader) = request_image(
             &connection,
             &owner,
@@ -583,9 +808,20 @@ pub fn capture(window_id: u64, pid: Option<u32>) -> anyhow::Result<Vec<u8>> {
         let png = read_image(&result, &mut reader).await?;
         let after = info(&connection, &owner, &uuid).await?;
         ensure!(
-            owning_pid(&after, announced)? == actual_pid,
+            !after.is_empty()
+                && capture_pid(
+                    &connection,
+                    &owner,
+                    &uuid,
+                    &after,
+                    announced,
+                    stored_popup.as_ref()
+                )
+                .await?
+                    == actual_pid,
             "KWin window changed during capture"
         );
+        require_unminimized(&after)?;
         let (width, height) = logical_size(
             (number(&result, "width")?, number(&result, "height")?),
             coordinate(&result, "scale")?,
@@ -771,6 +1007,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_minimized_window_cannot_supply_a_current_frame() {
+        let state = |value: bool| Properties::from([("minimized".into(), value.into())]);
+        assert!(require_unminimized(&state(false)).is_ok());
+        assert!(require_unminimized(&state(true))
+            .unwrap_err()
+            .is::<WindowMinimized>());
+        for invalid in [
+            Properties::new(),
+            Properties::from([("minimized".into(), 0u32.into())]),
+        ] {
+            assert!(!require_unminimized(&invalid)
+                .unwrap_err()
+                .is::<WindowMinimized>());
+        }
+    }
+
+    #[test]
     fn a_window_capture_is_delivered_in_the_window_frame() {
         let mut encoded = std::io::Cursor::new(Vec::new());
         image::RgbaImage::new(1000, 900)
@@ -787,6 +1040,64 @@ mod tests {
         assert_eq!(
             to_window_frame(png, 0, 0).unwrap_err().to_string(),
             "KWin window has no size"
+        );
+    }
+
+    #[test]
+    fn popup_needs_matching_identity_and_a_transient_parent() {
+        let popup = Popup {
+            uuid: "menu".into(),
+            parent: "main".into(),
+            pid: 7,
+            stacking: 1,
+        };
+        let mut properties: Properties = [
+            (
+                "uuid".into(),
+                OwnedValue::from(zbus::zvariant::Str::from("{menu}")),
+            ),
+            ("pid".into(), OwnedValue::from(7i32)),
+            ("hasTransientParent".into(), OwnedValue::from(true)),
+        ]
+        .into();
+        assert!(popup.matches(&properties));
+        // KWin 6.3/6.6 omit "pid" from getWindowInfo: fall back to GetPopups()'s pid.
+        properties.remove("pid");
+        assert!(popup.matches(&properties));
+        properties.remove("hasTransientParent");
+        assert!(popup.matches(&properties));
+        // When "pid" is present, a mismatch or invalid value must still be rejected.
+        properties.insert("pid".into(), OwnedValue::from(8i32));
+        assert!(!popup.matches(&properties));
+        properties.insert("pid".into(), OwnedValue::from(-1i32));
+        assert!(!popup.matches(&properties));
+        properties.insert("pid".into(), OwnedValue::from(7i32));
+        properties.insert("hasTransientParent".into(), OwnedValue::from(false));
+        assert!(!popup.matches(&properties));
+        properties.insert("hasTransientParent".into(), OwnedValue::from(true));
+        properties.insert(
+            "uuid".into(),
+            OwnedValue::from(zbus::zvariant::Str::from("sibling")),
+        );
+        assert!(!popup.matches(&properties));
+    }
+
+    #[test]
+    fn popup_stacking_sorts_above_top_levels_and_tolerates_negative_order() {
+        let raw = r#"[
+            {"uuid":"unplaced","parent":"main","pid":7,"stacking":-1},
+            {"uuid":"menu","parent":"main","pid":7,"stacking":2},
+            {"uuid":"submenu","parent":"main","pid":7,"stacking":5}
+        ]"#;
+        let popups: Vec<Popup> = serde_json::from_str(raw).unwrap();
+        assert_eq!(popups.len(), 3);
+        let top_level_count = 4;
+        assert_eq!(popup_z_index(top_level_count, popups[0].stacking), 4);
+        assert_eq!(popup_z_index(top_level_count, popups[1].stacking), 6);
+        assert_eq!(popup_z_index(top_level_count, popups[2].stacking), 9);
+        assert!(
+            popup_z_index(top_level_count, popups[1].stacking)
+                < popup_z_index(top_level_count, popups[2].stacking)
         );
     }
 
@@ -854,6 +1165,16 @@ mod tests {
         for desktop in ["sway", "wlroots", "GNOME", "ubuntu:GNOME", "niri", "COSMIC"] {
             assert!(!desktop_may_be_kde(Some(desktop)), "{desktop}");
         }
+    }
+
+    #[test]
+    fn atspi_kwin_handle_requires_membership_even_without_a_live_application() {
+        use crate::atspi::{require_window_element, WindowElement};
+
+        let xid = ids().lock().unwrap().id_for("atspi-membership").unwrap();
+        // No Linux process can have this PID. A fresh walk must fail closed,
+        // even on a host where ordinary handles would return NotRequired.
+        assert!(require_window_element(u32::MAX, xid, WindowElement::Index(1)).is_err());
     }
 
     #[test]

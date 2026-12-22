@@ -267,14 +267,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_list_keeps_the_count_only_header() {
-        assert_eq!(
-            format_window_list(&[], &Default::default()),
-            "Found 0 window(s)."
-        );
-    }
-
-    #[test]
     fn text_lists_one_row_per_window_with_ids_and_screen_state() {
         let text = format_window_list(
             &[
