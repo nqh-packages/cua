@@ -442,6 +442,13 @@ impl Tool for PressKeyTool {
         } else {
             key_raw.clone()
         };
+        if let Err(error) = crate::input::keyboard::check_key_name(&key) {
+            let message = format!("press_key: {error}");
+            return ToolResult::error(&message).with_structured(serde_json::json!({
+                "code": "invalid_arguments",
+                "message": message,
+            }));
+        }
         let display_key = key_raw.clone();
         // delivery_mode gates the raise: background (default) never fronts the
         // window (auth-envelope post, even with window_id); foreground is the

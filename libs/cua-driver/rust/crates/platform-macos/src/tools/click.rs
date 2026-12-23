@@ -394,6 +394,19 @@ fn press_error_may_have_acted(err: crate::ax::bindings::AXError) -> bool {
         || err == kAXErrorActionUnsupported
 }
 
+/// What to say about an AXOpen that returned `err` with no other sign of its
+/// outcome, or `None` when the error means the app never got it. An Open panel
+/// opens the folder and answers "attribute unsupported"; calling that a
+/// failure makes the caller open it again.
+pub(super) fn open_left_unproven(err: crate::ax::bindings::AXError, named: &str) -> Option<String> {
+    press_error_may_have_acted(err).then(|| {
+        format!(
+            "📨 Sent AXOpen to {named}. The app returned AX error {err}, which apps also return \
+             after opening something. Read the app's windows before opening it again."
+        )
+    })
+}
+
 /// AX errors that AppKit apps can return when a dispatched press opens a
 /// modal sheet over the target (#3835, #8432): the app either reports an
 /// error after acting or fails to finish the AX reply while entering the
@@ -3129,6 +3142,20 @@ fn perform_ax_click(
                 pressed_at,
             });
         }
+        if let Some(summary) = (ax_action == "AXOpen")
+            .then(|| open_left_unproven(err, &format!("[{idx}] {role} \"{title}\"")))
+            .flatten()
+        {
+            return Ok(AxClickOutcome {
+                summary,
+                needs_webkit_delay: false,
+                unadvertised: false,
+                selection_verified: false,
+                selection_via_pixel: false,
+                page: None,
+                pressed_at,
+            });
+        }
         anyhow::bail!("AXUIElementPerformAction({ax_action}) returned {err}");
     }
 
@@ -3258,7 +3285,10 @@ mod hollow_press_tests {
             "AXLink",
             &["AXScrollToVisible".to_owned()]
         ));
-        assert!(!super::opens_only_on_click("AXLink", &["AXPress".to_owned()]));
+        assert!(!super::opens_only_on_click(
+            "AXLink",
+            &["AXPress".to_owned()]
+        ));
         assert!(!super::opens_only_on_click("AXStaticText", &[]));
     }
 
@@ -3762,9 +3792,15 @@ mod tests {
     fn only_errors_an_app_returns_after_acting_qualify() {
         assert!(press_error_may_have_acted(-25200));
         assert!(press_error_may_have_acted(-25205));
+        let said = open_left_unproven(-25205, "element [184]").unwrap();
+        assert!(
+            said.contains("Read the app's windows before opening it again"),
+            "{said}"
+        );
         assert!(press_error_may_have_acted(-25206));
         for refused in [-25201, -25202, -25204, -25211] {
             assert!(!press_error_may_have_acted(refused), "{refused}");
+            assert_eq!(open_left_unproven(refused, "[1]"), None);
         }
     }
 
@@ -4298,14 +4334,23 @@ mod menu_button_action_tests {
     #[test]
     fn a_menu_button_press_opens_its_menu() {
         let advertised = actions(&["AXPress", "AXShowMenu"]);
-        assert_eq!(menu_button_action("AXPress", "AXMenuButton", &advertised), "AXShowMenu");
+        assert_eq!(
+            menu_button_action("AXPress", "AXMenuButton", &advertised),
+            "AXShowMenu"
+        );
     }
 
     #[test]
     fn other_roles_and_explicit_actions_are_unchanged() {
         let advertised = actions(&["AXPress", "AXShowMenu"]);
-        assert_eq!(menu_button_action("AXPress", "AXButton", &advertised), "AXPress");
-        assert_eq!(menu_button_action("AXPick", "AXMenuButton", &advertised), "AXPick");
+        assert_eq!(
+            menu_button_action("AXPress", "AXButton", &advertised),
+            "AXPress"
+        );
+        assert_eq!(
+            menu_button_action("AXPick", "AXMenuButton", &advertised),
+            "AXPick"
+        );
         assert_eq!(
             menu_button_action("AXPress", "AXMenuButton", &actions(&["AXPress"])),
             "AXPress"

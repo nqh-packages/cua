@@ -171,7 +171,14 @@ fn window_below_another_app(
             && w.bounds.width > 1.0
             && w.bounds.height > 1.0
             && w.z_index > target.z_index
+            && overlaps(&w.bounds, &target.bounds)
     })
+}
+
+/// Whether two windows share any of the screen. Windows apart, on another
+/// display for example, look the same after one is raised.
+fn overlaps(a: &crate::windows::WindowBounds, b: &crate::windows::WindowBounds) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
 
 /// How often the guard has undone a background target's raise or
@@ -1192,6 +1199,10 @@ mod tests {
         assert!(!window_below_another_app(&own_and_menus, 42, 3));
         // A window that is not on screen is not judged here.
         assert!(!window_below_another_app(&covered, 42, 99));
+        // On another display, or beside it: raising one hides nothing.
+        let mut apart = [win(42, 0, 3), win(7, 0, 5)];
+        apart[0].bounds.x += apart[1].bounds.x + apart[1].bounds.width;
+        assert!(!window_below_another_app(&apart, 42, 3));
     }
 
     /// The target's tap hides only the driver's own id lookup: AppKit closes

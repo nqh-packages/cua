@@ -520,6 +520,30 @@ fn unknown_argument(def: &ToolDef, args: &Value) -> Option<String> {
     ))
 }
 
+/// The first argument whose text is not one of the values the schema lists for
+/// it. A tool that reads an unlisted value falls back to something the caller
+/// did not ask for: `scroll` with direction "sideways" pressed Down. Letter
+/// case is the tool's business, and an empty string means "not given".
+fn unlisted_value(def: &ToolDef, args: &Value) -> Option<String> {
+    let schema = advertised_runtime_input_schema(&def.name, &def.input_schema);
+    args.as_object()?.iter().find_map(|(name, value)| {
+        let given = value.as_str().filter(|given| !given.is_empty())?;
+        let listed: Vec<&str> = schema["properties"][name]["enum"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        (!listed.is_empty() && !listed.iter().any(|value| value.eq_ignore_ascii_case(given))).then(
+            || {
+                format!(
+                    "value \"{given}\" for {name}; accepted: {}",
+                    listed.join(", ")
+                )
+            },
+        )
+    })
+}
+
 /// Rewrite argument spellings models guess into the advertised ones, before
 /// the closed schema is checked. Shared by dispatch and `run_steps` step
 /// validation, so a batch step accepts what a direct call accepts. `Err` is a
@@ -2284,7 +2308,8 @@ impl ToolRegistry {
                 }),
             );
         }
-        let unknown_argument = unknown_argument(tool.def(), &args);
+        let unknown_argument =
+            unknown_argument(tool.def(), &args).or_else(|| unlisted_value(tool.def(), &args));
         if let Err(result) = crate::action_target::normalize_action_target(name, &mut args) {
             return result;
         }
@@ -8814,6 +8839,31 @@ mod argument_shape_tests {
             let object = args.as_object().unwrap();
             assert!(object.keys().all(|name| !name.starts_with('_')), "{args}");
             assert!(object.get(key).is_none(), "{key} was written: {args}");
+        }
+    }
+
+    #[test]
+    fn a_value_the_schema_does_not_list_is_refused_with_the_listed_ones() {
+        let mut scroll = zoom_def();
+        scroll.input_schema = json!({
+            "type": "object",
+            "properties": {
+                "direction": { "type": "string", "enum": ["up", "down"] },
+                "text": { "type": "string" },
+            },
+        });
+        assert_eq!(
+            super::unlisted_value(&scroll, &json!({"text": "up", "direction": "sideways"}))
+                .unwrap(),
+            "value \"sideways\" for direction; accepted: up, down"
+        );
+        for fine in [
+            json!({"direction": "Down"}),
+            json!({"direction": ""}),
+            json!({"text": "sideways"}),
+            json!({}),
+        ] {
+            assert_eq!(super::unlisted_value(&scroll, &fine), None, "{fine}");
         }
     }
 

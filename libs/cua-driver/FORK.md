@@ -13,6 +13,12 @@ Installed as `cua-driver-local`. Fork-only additions on top of upstream (each wi
 - `intent`: every tool call must say why it is made. `intent.rs` marks it required in every tool list and refuses a call without it, over MCP and the CLI; steps inside `run_steps` and `run_script` need none. Intents go to `~/.cua-driver/intents.jsonl` on this Mac, never to telemetry. The older daemon `call` method, used by SDK clients, does not require it.
 - `submit_feedback`: an agent reports a driver problem from inside its session, into the queue below.
 - `NSSupportsAutomaticTermination` is off in the bundle's `Info.plist`. Upstream has it on, so macOS quits the windowless driver when memory runs low.
+- Pointer fixes found by a live test against an app that logs every event it receives:
+  - `ax/visible_point.rs`: `double_click` and `right_click` by token aim at a point that shows, scroll the element into view first, and send nothing when they cannot. A token `double_click` without `AXOpen` goes through `click`'s pixel route, which reaches a table in a window that is not key.
+  - Background clicks send the off-screen (-1, -1) press only to apps that draw with Chromium (`needs_activation_primer`); a native app acted on it as a second click.
+  - `AXOpen` that ends in an AX error an app also returns after opening is reported as sent and not verified, not as failed.
+  - `menu_open_would_raise` counts only windows that overlap the target, so menus open on an agent display.
+- `invoke_menu` refuses a path that stops at a menu and lists its items; a value outside a schema's `enum` is refused for every tool (`unlisted_value`); an unresolved window on another Space names the Window-menu route.
 - Test kit: `cua-driver-testkit/src/paths.rs` finds the driver built with the running test in Cargo's new `build/<crate>/<hash>/out` layout; upstream falls back to an old release build there.
 
 ## Feedback from agents

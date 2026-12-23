@@ -407,8 +407,11 @@ fn apply_frame(
             }
         } else {
             Err(format!(
-                "window_id {window_id} belongs to pid {pid} in WindowServer but has no matching AXWindow"
-            ))
+                "window_id {window_id} belongs to pid {pid} in WindowServer but has no matching AXWindow. {}",
+                super::off_space_window_route(window_id).unwrap_or_default()
+            )
+            .trim_end()
+            .to_owned())
         };
 
         for window in windows {

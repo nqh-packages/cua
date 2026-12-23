@@ -921,9 +921,13 @@ impl Tool for GetWindowStateTool {
                     ax_windows_error,
                     host,
                 ));
+                let route = match host {
+                    Some(_) => None,
+                    None => super::off_space_window_route(window_id),
+                };
                 structured["escalation"] = serde_json::json!({
                     "recommended": "foreground",
-                    "reason": ax_window_unresolved_escalation(host),
+                    "reason": ax_window_unresolved_escalation(host, route.as_deref()),
                 });
                 if let Some(host) = host {
                     structured["ax_host_window_id"] = serde_json::json!(host);
@@ -1298,10 +1302,14 @@ fn ax_window_unresolved_reason(
 
 /// The `escalation.reason` of an unresolved window, naming the window whose
 /// tree holds it when the window is one of the app's own popups.
-fn ax_window_unresolved_escalation(host_window_id: Option<u32>) -> String {
+/// `route` is the way to reach it in the background, when there is one.
+fn ax_window_unresolved_escalation(host_window_id: Option<u32>, route: Option<&str>) -> String {
     let refused = "observation-only: the screenshot in this response IS the requested \
                    window, but background input (including px) is refused while its AX \
                    surface is unresolved — events could reach a same-process sibling window.";
+    if let Some(route) = route {
+        return format!("{refused} {route}");
+    }
     match host_window_id {
         Some(host) => format!(
             "{refused} Its elements are in window_id {host}'s tree: snapshot that window and \
@@ -1656,10 +1664,14 @@ mod window_scope_contract_tests {
         assert!(reason.starts_with("ax_window_unresolved: window_id 501"));
         assert!(reason.contains("tree of window_id 77 (ax_host_window_id)"));
         assert!(reason.contains("get_window_state with window_id 77"));
-        assert!(ax_window_unresolved_escalation(Some(77)).contains("window_id 77's tree"));
+        assert!(ax_window_unresolved_escalation(Some(77), None).contains("window_id 77's tree"));
         let plain = ax_window_unresolved_reason(501, 11, 1, None, None);
         assert!(!plain.contains("ax_host_window_id"));
-        assert!(ax_window_unresolved_escalation(None).contains("Re-snapshot after the app settles"));
+        assert!(ax_window_unresolved_escalation(None, None)
+            .contains("Re-snapshot after the app settles"));
+        let routed = ax_window_unresolved_escalation(None, Some("Use the Window menu."));
+        assert!(routed.ends_with("Use the Window menu."));
+        assert!(!routed.contains("foreground"), "{routed}");
     }
 
     /// A window that exists before its app answers accessibility is not an

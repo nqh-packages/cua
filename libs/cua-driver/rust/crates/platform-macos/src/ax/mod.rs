@@ -32,6 +32,7 @@ pub mod responsiveness;
 pub mod reveal_scroll;
 pub mod snapshot;
 pub mod tree;
+pub(crate) mod visible_point;
 pub(crate) mod web_effect;
 pub(crate) mod web_popup;
 pub mod window_scope;

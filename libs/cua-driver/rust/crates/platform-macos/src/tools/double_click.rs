@@ -10,9 +10,7 @@ use cua_driver_core::{
 use serde_json::Value;
 use std::sync::Arc;
 
-use crate::ax::bindings::{
-    copy_action_names, element_screen_center, kAXErrorSuccess, perform_action, AXUIElementRef,
-};
+use crate::ax::bindings::{copy_action_names, kAXErrorSuccess, perform_action, AXUIElementRef};
 
 use super::ToolState;
 
@@ -138,6 +136,16 @@ impl Tool for DoubleClickTool {
                 return refusal;
             }
 
+            // Without AXOpen a background double-click is a pointer one, and
+            // `click` owns how that is delivered: a plain routed event reaches
+            // no row of a table whose window is not key.
+            if !has_ax_open && !delivery_mode.is_foreground() {
+                drop(_mutation_lease);
+                return self
+                    .double_click_at_element(pid, wid, idx, element_guard, args)
+                    .await;
+            }
+
             // Thread the resolved session cursor key into the blocking AX path
             // so its ClickPulse lands on THIS session's cursor, not "default".
             let ck = cursor_key.clone();
@@ -234,6 +242,85 @@ impl Tool for DoubleClickTool {
     }
 }
 
+impl DoubleClickTool {
+    /// Double-click a visible point of the element through `click`'s pixel
+    /// route, after scrolling the element into view if its list hides it.
+    async fn double_click_at_element(
+        &self,
+        pid: i32,
+        wid: u32,
+        idx: usize,
+        element: crate::ax::snapshot::RetainedElement,
+        args: Value,
+    ) -> ToolResult {
+        let aim = spawn_blocking(move || unsafe {
+            crate::ax::visible_point::aim_in_window(
+                pid,
+                wid,
+                element.as_ptr() as AXUIElementRef,
+                &format!("element [{idx}]"),
+            )
+        })
+        .await;
+        let aim = match aim {
+            Ok(Ok(aim)) => aim,
+            Ok(Err(e)) => return ToolResult::error(format!("double_click failed: {e}")),
+            Err(e) => return ToolResult::error(format!("Task error: {e}")),
+        };
+        let frame = match super::px_frame::resolve_or_refuse(wid).await {
+            Ok(frame) => frame,
+            Err(refusal) => return refusal,
+        };
+        let mut result = super::click::ClickTool::new(self.state.clone())
+            .invoke(pixel_double_click_args(
+                args,
+                pid,
+                wid,
+                &frame,
+                (aim.x, aim.y),
+            ))
+            .await;
+        if aim.scrolled && result.is_error != Some(true) {
+            result
+                .content
+                .push(cua_driver_core::protocol::Content::text(
+                    "The element was scrolled into view first.",
+                ));
+        }
+        result
+    }
+}
+
+/// The caller's arguments turned into a two-count pixel click at a screen
+/// point of window `wid`. Only the keys `click` needs carry over.
+fn pixel_double_click_args(
+    mut args: Value,
+    pid: i32,
+    wid: u32,
+    frame: &super::px_frame::WindowPxFrame,
+    (x, y): (f64, f64),
+) -> Value {
+    if let Some(map) = args.as_object_mut() {
+        map.remove("element_token");
+        map.insert("pid".into(), serde_json::json!(pid));
+        map.insert("window_id".into(), serde_json::json!(wid));
+        map.insert(
+            "x".into(),
+            serde_json::json!((x - frame.bounds.x) * frame.scale),
+        );
+        map.insert(
+            "y".into(),
+            serde_json::json!((y - frame.bounds.y) * frame.scale),
+        );
+        map.insert(
+            cua_driver_core::snapshot_store::NATIVE_WINDOW_PIXELS_ARG.into(),
+            serde_json::json!(true),
+        );
+        map.insert("count".into(), serde_json::json!(2));
+    }
+    args
+}
+
 // ── Blocking AX path ─────────────────────────────────────────────────────────
 
 /// Overlay commands for a pulse on `wid`. Pinning first lets the overlay
@@ -286,6 +373,9 @@ fn ax_double_click(
             ));
         }
         if !foreground {
+            if let Some(said) = super::click::open_left_unproven(err, &format!("element [{idx}]")) {
+                return Ok(said);
+            }
             anyhow::bail!(
                 "AXOpen returned {err} for element [{idx}]; background delivery will not \
                  improvise a pointer fallback after choosing the semantic route"
@@ -296,9 +386,11 @@ fn ax_double_click(
         );
     }
 
-    // Resolve screen center and fall back to pixel double-click.
-    let (cx, cy) = unsafe { element_screen_center(element) }
-        .ok_or_else(|| anyhow::anyhow!("Cannot resolve screen center for element [{idx}]"))?;
+    // Fall back to a pixel double-click on a point that is on screen.
+    let aim = unsafe {
+        crate::ax::visible_point::aim_in_window(pid, wid, element, &format!("element [{idx}]"))
+    }?;
+    let (cx, cy) = (aim.x, aim.y);
 
     // Drive THIS session's cursor (threaded in via `cursor_key`), not "default".
     for cmd in pulse_on_window(wid, cx, cy) {
@@ -340,6 +432,36 @@ fn ax_double_click(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_element_double_click_becomes_two_clicks_at_its_native_pixel() {
+        let frame = super::super::px_frame::WindowPxFrame {
+            bounds: crate::windows::WindowBounds {
+                x: 100.0,
+                y: 50.0,
+                width: 800.0,
+                height: 600.0,
+            },
+            scale: 2.0,
+        };
+        let args = pixel_double_click_args(
+            serde_json::json!({"element_token": "s1:4", "_session_id": "a"}),
+            7,
+            42,
+            &frame,
+            (160.0, 90.0),
+        );
+        assert_eq!(args["x"], 120.0);
+        assert_eq!(args["y"], 80.0);
+        assert_eq!(args["count"], 2);
+        assert_eq!(args["window_id"], 42);
+        assert_eq!(args["_session_id"], "a");
+        assert!(args.get("element_token").is_none());
+        assert_eq!(
+            args[cua_driver_core::snapshot_store::NATIVE_WINDOW_PIXELS_ARG],
+            true
+        );
+    }
 
     #[test]
     fn background_element_route_does_not_guess_across_actuator_classes() {

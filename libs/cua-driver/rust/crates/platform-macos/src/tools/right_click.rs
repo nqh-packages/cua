@@ -412,14 +412,16 @@ fn ax_show_menu(element_ptr: usize, idx: usize, pid: i32, wid: u32) -> anyhow::R
         tracing::debug!("AXShowMenu returned {err} for [{idx}]; falling back to pixel right-click");
     }
 
-    // Pixel right-click at the element's screen-space center.
-    let (cx, cy) =
-        unsafe { crate::ax::bindings::element_screen_center(element) }.ok_or_else(|| {
-            anyhow::anyhow!(
-                "[{idx}] {role} \"{title}\" advertises no AXShowMenu and has no resolvable \
-             on-screen center for a pixel right-click. Pass x, y directly."
-            )
-        })?;
+    // Pixel right-click at a point of the element that is on screen.
+    let aim = unsafe {
+        crate::ax::visible_point::aim_in_window(
+            pid,
+            wid,
+            element,
+            &format!("[{idx}] {role} \"{title}\""),
+        )
+    }?;
+    let (cx, cy) = (aim.x, aim.y);
     let (wx, wy) = crate::windows::window_bounds_by_id(wid)
         .map(|b| (cx - b.x, cy - b.y))
         .unwrap_or((cx, cy));

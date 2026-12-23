@@ -150,6 +150,9 @@ impl ActionCursor {
                     Event::Menu(w, _) => ("opened a menu", w),
                     _ => return result,
                 };
+                if w.id == 0 {
+                    return result;
+                }
                 let end = text.find('\n').unwrap_or(text.len());
                 text.insert_str(
                     end,

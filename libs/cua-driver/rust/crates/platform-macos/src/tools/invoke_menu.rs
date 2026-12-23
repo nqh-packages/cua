@@ -172,6 +172,14 @@ fn missing_segment_error(depth: usize, prefix: &[String], titles: &[String]) -> 
             "invoke_menu: path segment {depth} \"{wanted}\" was not found {location}, which lists no titled items (the app may fill this menu only while it is open)"
         );
     }
+    format!(
+        "invoke_menu: path segment {depth} \"{wanted}\" was not found {location}. Items there: {}",
+        listed_titles(&items)
+    )
+}
+
+/// Item titles as an error lists them, at most [`MAX_LISTED_TITLES`].
+fn listed_titles(items: &[&str]) -> String {
     let more = items.len().saturating_sub(MAX_LISTED_TITLES);
     let listed = items
         .iter()
@@ -184,9 +192,42 @@ fn missing_segment_error(depth: usize, prefix: &[String], titles: &[String]) -> 
     } else {
         String::new()
     };
+    format!("{listed}{more}")
+}
+
+/// The refusal for a path that stops at a menu. Pressing one only opens it,
+/// which leaves the app tracking a menu and runs no command.
+fn stops_at_a_menu_error(path: &[String], titles: &[String]) -> String {
+    let items: Vec<&str> = titles
+        .iter()
+        .map(|title| title.trim())
+        .filter(|title| !title.is_empty())
+        .collect();
+    let there = if items.is_empty() {
+        "It lists no titled items yet (the app may fill it only while it is open).".to_owned()
+    } else {
+        format!("Add one of its items to path: {}", listed_titles(&items))
+    };
     format!(
-        "invoke_menu: path segment {depth} \"{wanted}\" was not found {location}. Items there: {listed}{more}"
+        "invoke_menu: \"{}\" is a menu, not a command, so nothing was run. {there}",
+        path.join(" > ")
     )
+}
+
+/// The titles in the menu `item` opens, or `None` when it is a command.
+unsafe fn submenu_titles(item: AXUIElementRef) -> Option<Vec<String>> {
+    let mut titles = None;
+    for child in copy_children(item) {
+        if copy_string_attr(child, "AXRole").as_deref() == Some("AXMenu") {
+            let entries: &mut Vec<String> = titles.get_or_insert_with(Vec::new);
+            for entry in copy_children(child) {
+                entries.push(copy_string_attr(entry, "AXTitle").unwrap_or_default());
+                CFRelease(entry as CFTypeRef);
+            }
+        }
+        CFRelease(child as CFTypeRef);
+    }
+    titles
 }
 
 unsafe fn resolve_exact_prefix(
@@ -378,6 +419,12 @@ unsafe fn invoke_path(pid: i32, path: &[String]) -> Result<(), String> {
             if copy_bool_attr(target, "AXEnabled") == Some(false) {
                 CFRelease(target as CFTypeRef);
                 return Err(format!("invoke_menu: path segment {depth} is disabled"));
+            }
+            if depth + 1 == path.len() {
+                if let Some(titles) = submenu_titles(target) {
+                    CFRelease(target as CFTypeRef);
+                    return Err(stops_at_a_menu_error(path, &titles));
+                }
             }
             let actions = copy_action_names(target);
             let action = choose_action(&actions, depth + 1 == path.len()).ok_or_else(|| {
@@ -1891,6 +1938,18 @@ impl Tool for InvokeMenuTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_that_stops_at_a_menu_lists_what_to_add() {
+        let path = vec!["File".to_owned(), "Open Recent".to_owned()];
+        let error = stops_at_a_menu_error(&path, &["a.txt".into(), "".into(), "Clear Menu".into()]);
+        assert!(
+            error.contains("\"File > Open Recent\" is a menu, not a command"),
+            "{error}"
+        );
+        assert!(error.ends_with("\"a.txt\", \"Clear Menu\""), "{error}");
+        assert!(stops_at_a_menu_error(&path, &[]).contains("no titled items yet"));
+    }
 
     /// Issue #4635: a frontmost app's window on another Space must not be
     /// raised (that switches the user's Space), so its menu goes through the

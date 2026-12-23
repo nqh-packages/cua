@@ -163,6 +163,27 @@ fn executable_bundles_chromium_runtime(path: &str) -> bool {
     })
 }
 
+/// Other frameworks that draw web content with Chromium's view: CEF, Qt
+/// WebEngine, and ANGLE for apps that link Chromium in directly (WeChat).
+const CHROMIUM_VIEW_FRAMEWORKS: [&str; 3] = [
+    "Chromium Embedded Framework.framework",
+    "QtWebEngineCore.framework",
+    "libEGL.dylib",
+];
+
+/// Whether `pid` runs from an app bundle that carries a Chromium view other
+/// than the runtimes [`bundles_chromium_runtime`] names.
+pub fn bundles_chromium_view(pid: i32) -> bool {
+    path_of_pid(pid).is_some_and(|path| {
+        bundle_root_of_executable(&path).is_some_and(|root| {
+            let frameworks = std::path::Path::new(root).join("Contents/Frameworks");
+            CHROMIUM_VIEW_FRAMEWORKS
+                .iter()
+                .any(|framework| frameworks.join(framework).exists())
+        })
+    })
+}
+
 /// Does this bundle declare itself a background/agent process — the
 /// `NSApplicationActivationPolicyRegular` filter, read from the bundle instead
 /// of from AppKit's cache.

@@ -12,6 +12,7 @@ mod click;
 mod clipboard;
 mod cursor_tools;
 pub(crate) mod desktop_pointer_guard;
+mod display_recording;
 mod double_click;
 mod drag;
 mod get_config;
@@ -22,10 +23,8 @@ mod get_window_state;
 pub(crate) mod health_report;
 mod hotkey;
 mod invoke_menu;
-mod display_recording;
 mod invoke_menu_extra;
 mod kill_app;
-mod quit_app;
 mod launch_app;
 mod list_apps;
 mod list_windows;
@@ -36,6 +35,7 @@ mod page;
 mod pixel_route;
 mod press_key;
 pub(crate) mod px_frame;
+mod quit_app;
 mod right_click;
 mod scroll;
 mod set_config;
@@ -278,8 +278,8 @@ pub(crate) use check_permissions::consent_evidence_store_for_identity;
 pub(crate) use check_permissions::driver_daemon_direct_capture_evidence_store;
 pub use cua_driver_core::snapshot_store::ZoomContext;
 pub(crate) use health_report::current_bundle_identifier as main_bundle_identifier;
-pub(crate) use set_window_frame::restore_window_frame;
 pub(crate) use health_report::sw_vers_product_version as macos_product_version;
+pub(crate) use set_window_frame::restore_window_frame;
 
 /// The shared per-call delivery mode; see [`cua_driver_core::delivery`].
 ///
@@ -2162,6 +2162,19 @@ pub(crate) fn cursor_overlay_unavailable() -> cua_driver_core::protocol::ToolRes
         }
     }))
 }
+
+/// What to do about a window accessibility does not list because it is on
+/// another Space: macOS answers only for an app's main window there, and the
+/// app's own Window menu makes any of its windows the main one.
+pub(crate) fn off_space_window_route(window_id: u32) -> Option<String> {
+    (crate::windows::window_on_current_space_by_id(window_id) == Some(false))
+        .then(|| OFF_SPACE_WINDOW_ROUTE.to_owned())
+}
+
+const OFF_SPACE_WINDOW_ROUTE: &str =
+    "It is on another Space, where macOS exposes only an app's main window. Make it the main \
+     window with invoke_menu path [\"Window\", \"<this window's title>\"], then retry; nothing \
+     comes forward.";
 
 /// Register all macOS tools into the registry.
 pub fn register_all(

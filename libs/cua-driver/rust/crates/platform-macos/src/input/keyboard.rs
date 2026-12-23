@@ -1119,6 +1119,15 @@ fn canonical_key_name(key: &str) -> String {
     .to_owned()
 }
 
+/// Refuse a key name no layout has, before anything is sent. A single
+/// character can still be one the user's layout types.
+pub(crate) fn check_key_name(key: &str) -> anyhow::Result<()> {
+    if canonical_key_name(key).chars().nth(1).is_some() {
+        key_name_to_code(key)?;
+    }
+    Ok(())
+}
+
 pub(super) fn key_name_to_code(key: &str) -> anyhow::Result<u16> {
     let code = match canonical_key_name(key).as_str() {
         "return" | "enter" => 36,
@@ -1980,6 +1989,14 @@ mod tests {
     fn a_character_the_layer_lacks_keeps_its_us_key() {
         assert_eq!(code("[", &["cmd"], FRENCH), 33);
         assert_eq!(code("c", &[], RUSSIAN), 8);
+    }
+
+    #[test]
+    fn only_a_name_no_layout_has_is_refused_up_front() {
+        assert!(super::check_key_name("nokey").is_err());
+        for key in ["tab", "ArrowDown", "f5", "a", "đ", "="] {
+            assert!(super::check_key_name(key).is_ok(), "{key}");
+        }
     }
 
     #[test]

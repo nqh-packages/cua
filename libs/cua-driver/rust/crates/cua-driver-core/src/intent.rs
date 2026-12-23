@@ -124,6 +124,16 @@ pub fn record(call: &Finished<'_>) {
     }
 }
 
+/// Why a call failed or was refused, wherever its tool puts that: refusals
+/// nest it, and a script error without a code still says its kind.
+fn code(detail: &Value) -> &Value {
+    ["/refusal/code", "/code", "/error/code", "/error/kind"]
+        .iter()
+        .filter_map(|path| detail.pointer(path))
+        .find(|code| code.is_string())
+        .unwrap_or(&Value::Null)
+}
+
 fn line(call: &Finished<'_>) -> Value {
     json!({
         "at": local_log::unix_seconds(),
@@ -131,7 +141,7 @@ fn line(call: &Finished<'_>) -> Value {
         "intent": call.intent,
         "session": call.session,
         "ok": call.ok,
-        "code": call.detail["code"],
+        "code": code(call.detail),
         "effect": call.detail["effect"],
         "ms": call.ms,
     })
@@ -149,6 +159,39 @@ mod tests {
             { "name": "click", "inputSchema": schema },
             { "name": "older", "inputSchema": { "type": "object" } },
         ]})
+    }
+
+    #[test]
+    fn a_logged_failure_names_its_code_wherever_the_tool_puts_it() {
+        for (detail, want) in [
+            (
+                json!({"code": "window_not_found"}),
+                json!("window_not_found"),
+            ),
+            (
+                json!({"status": "refused", "refusal": {"code": "stale_element_token"}}),
+                json!("stale_element_token"),
+            ),
+            (
+                json!({"error": {"kind": "timeout", "code": null}}),
+                json!("timeout"),
+            ),
+            (
+                json!({"error": {"kind": "op_failed", "code": "user_busy"}}),
+                json!("user_busy"),
+            ),
+            (json!({"effect": "confirmed"}), Value::Null),
+        ] {
+            let logged = line(&Finished {
+                tool: "click",
+                intent: "save",
+                session: None,
+                ok: false,
+                detail: &detail,
+                ms: 1,
+            });
+            assert_eq!(logged["code"], want, "{detail}");
+        }
     }
 
     #[test]

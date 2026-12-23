@@ -751,6 +751,19 @@ impl ChromiumClickRouteStep {
     fn is_first_target_down(&self) -> bool {
         self.kind == ChromiumClickEventKind::Down && self.phase == 3 && self.click_state == 1
     }
+
+    /// One of the two off-screen button events before the target pair.
+    fn is_activation_primer(&self) -> bool {
+        self.kind != ChromiumClickEventKind::Move && self.phase != 3
+    }
+}
+
+/// Whether `pid` draws web content with Chromium's view, whose user-activation
+/// gate the off-screen primer pair satisfies. Anywhere else the pair is a press
+/// the app can act on: AppKit delivers it to the view that was just clicked,
+/// at a point outside it, after the real click.
+fn needs_activation_primer(pid: i32) -> bool {
+    crate::ax::enablement::is_chromium_family(pid) || crate::apps::bundles_chromium_view(pid)
 }
 
 fn chromium_click_route_plan(
@@ -799,7 +812,7 @@ fn chromium_click_route_plan(
         },
     ];
 
-    let click_pairs = count.clamp(1, 2);
+    let click_pairs = count.clamp(1, 3);
     for pair_index in 1..=click_pairs {
         let click_state = pair_index as i64;
         steps.push(ChromiumClickRouteStep {
@@ -949,7 +962,11 @@ fn click_at_xy_chromium_if(
     modifiers: &[&str],
     still_target: &dyn Fn() -> bool,
 ) -> anyhow::Result<bool> {
-    let route_plan = chromium_click_route_plan(screen_x, screen_y, win_local_x, win_local_y, count);
+    let mut route_plan =
+        chromium_click_route_plan(screen_x, screen_y, win_local_x, win_local_y, count);
+    if !needs_activation_primer(pid) {
+        route_plan.retain(|step| !step.is_activation_primer());
+    }
     post_background_click_route_plan_if(pid, wid, route_plan, modifiers, still_target)
 }
 
@@ -2683,9 +2700,6 @@ mod tests {
             capture.posted(),
             [
                 Posted::new("MouseMoved", PostRoute::SkyLight, 0),
-                // Off-screen primer pair that satisfies Chromium's activation gate.
-                Posted::new("LeftMouseDown", PostRoute::SkyLight, 0),
-                Posted::new("LeftMouseUp", PostRoute::SkyLight, 0),
                 Posted::new("LeftMouseDown", PostRoute::SkyLight, 0),
                 Posted::new("LeftMouseUp", PostRoute::SkyLight, 0),
             ]
@@ -2697,8 +2711,23 @@ mod tests {
         let capture = Capture::start(false);
         click_at_xy_chromium(1, 100.0, 100.0, 10.0, 10.0, 7, 1, &[]).unwrap();
         let posted = capture.posted();
-        assert_eq!(posted.len(), 5);
+        assert_eq!(posted.len(), 3);
         assert!(posted.iter().all(|p| p.route == PostRoute::PublicPid));
+    }
+
+    /// The primer pair is only for Chromium's activation gate: an AppKit app
+    /// (this test process is one) gets it as a second press, outside the view
+    /// that was clicked.
+    #[test]
+    fn a_native_app_gets_no_press_other_than_the_one_asked_for() {
+        let capture = Capture::start(true);
+        let pid = std::process::id() as i32;
+        click_at_xy_chromium(pid, 100.0, 100.0, 10.0, 10.0, 7, 1, &[]).unwrap();
+        assert_eq!(capture.locations(), [(100.0, 100.0); 3]);
+        let plan = chromium_click_route_plan(100.0, 100.0, 10.0, 10.0, 1);
+        let primers: Vec<_> = plan.iter().filter(|s| s.is_activation_primer()).collect();
+        assert_eq!(primers.len(), 2);
+        assert!(primers.iter().all(|s| s.event_location == (-1.0, -1.0)));
     }
 
     #[test]
