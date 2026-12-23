@@ -19,7 +19,6 @@ use super::bindings::{
     attr_is_absent, ax_get_window_id, copy_ax_window_union, copy_bool_attr, copy_children,
     copy_children_limited, copy_element_attr, copy_string_attr, focused_element_of_pid,
     AXUIElementCreateApplication, AXUIElementRef,
-    AXUIElementSetMessagingTimeout,
 };
 use super::snapshot::RetainedElement;
 use crate::windows::{describe_window, resolve_window_owner, WindowOwner};
@@ -205,6 +204,13 @@ impl AxWindowId {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn nested_sheet(own: u32, enclosing: u32, root: u32) -> Self {
+        let mut id = Self::sheet(own, root);
+        id.enclosing_sheets[0] = enclosing;
+        id
+    }
+
     /// Whether a request addressed to `window_id` covers this window.
     pub fn is(self, window_id: u32) -> bool {
         self.own == window_id
@@ -226,6 +232,35 @@ pub(crate) unsafe fn owning_window_id(window: AXUIElementRef) -> Option<AxWindow
         MAX_SHEET_NESTING,
         role_of,
         parent_of,
+        |element| ax_get_window_id(element.as_ptr() as AXUIElementRef),
+    )
+}
+
+/// Like [`owning_window_id`], applying `timeout_seconds` to `window` and each
+/// freshly copied `AXParent` along the sheet chain so direct callers remain
+/// bounded without altering a process-wide timeout.
+///
+/// # Safety
+///
+/// `window` must be a valid `AXUIElementRef` for the duration of the call and
+/// owned exclusively by the caller (its messaging timeout is updated in place).
+pub(crate) unsafe fn owning_window_id_with_timeout(
+    window: AXUIElementRef,
+    timeout_seconds: f32,
+) -> Option<AxWindowId> {
+    let _ = super::bindings::AXUIElementSetMessagingTimeout(window, timeout_seconds);
+    resolve_owning_window(
+        RetainedElement::retain(window as usize),
+        MAX_SHEET_NESTING,
+        role_of,
+        |element| {
+            let parent = parent_of(element)?;
+            let _ = super::bindings::AXUIElementSetMessagingTimeout(
+                parent.as_ptr() as AXUIElementRef,
+                timeout_seconds,
+            );
+            Some(parent)
+        },
         |element| ax_get_window_id(element.as_ptr() as AXUIElementRef),
     )
 }
@@ -296,36 +331,6 @@ unsafe fn windows_with_sheets(app: AXUIElementRef, pid: i32) -> Vec<(u32, Vec<u3
             row
         })
         .collect()
-}
-
-/// The window `window_id` is attached to as a sheet of one of `pid`'s
-/// windows, or `None` when it is a window of its own. A sheet's own id never
-/// appears in `AXWindows`; two windows claiming one sheet prove nothing.
-pub(crate) fn sheet_parent_window(pid: i32, window_id: u32) -> Option<u32> {
-    // SAFETY: the application element is created and released here; window
-    // and sheet elements are released inside windows_with_sheets.
-    let windows = unsafe {
-        let app = AXUIElementCreateApplication(pid);
-        if app.is_null() {
-            return None;
-        }
-        AXUIElementSetMessagingTimeout(app, super::tree::AX_MESSAGING_TIMEOUT_SECONDS);
-        let windows = windows_with_sheets(app, pid);
-        CFRelease(app as CFTypeRef);
-        windows
-    };
-    sole_sheet_owner(window_id, &windows)
-}
-
-fn sole_sheet_owner(window_id: u32, windows: &[(u32, Vec<u32>)]) -> Option<u32> {
-    let mut owners = windows
-        .iter()
-        .filter(|(owner, sheets)| *owner != window_id && sheets.contains(&window_id))
-        .map(|(owner, _)| *owner);
-    match (owners.next(), owners.next()) {
-        (Some(owner), None) => Some(owner),
-        _ => None,
-    }
 }
 
 fn role_of(element: &RetainedElement) -> Option<String> {
@@ -924,16 +929,6 @@ pub(crate) fn locked_on_screen_siblings(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_sheet_has_a_parent_only_when_exactly_one_window_claims_it() {
-        let windows = vec![(10, vec![36034]), (11, vec![])];
-        assert_eq!(super::sole_sheet_owner(36034, &windows), Some(10));
-        assert_eq!(super::sole_sheet_owner(10, &windows), None);
-        assert_eq!(super::sole_sheet_owner(99, &windows), None);
-        let contested = vec![(10, vec![36034]), (11, vec![36034])];
-        assert_eq!(super::sole_sheet_owner(36034, &contested), None);
-    }
-
     use super::{
         ax_target_window, competing_destinations_or_unproven,
         count_competing_keyboard_destinations, detached_menu, parentless_menu,

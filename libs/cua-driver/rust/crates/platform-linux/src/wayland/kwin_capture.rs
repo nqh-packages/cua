@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Cua AI, Inc.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::AsFd;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -133,6 +133,14 @@ impl Dispatch<OrgKdePlasmaStackingOrder, ()> for Windows {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("KWin window management protocol unavailable")]
+pub(crate) struct ProtocolUnavailable;
+
+pub(crate) fn is_protocol_unavailable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<ProtocolUnavailable>())
+}
+
 /// A Plasma window-management connection, past its registry roundtrip.
 struct Plasma {
     connection: Connection,
@@ -156,10 +164,7 @@ impl Plasma {
             "KWin registry",
             |state| state.roundtrips == 1,
         )?;
-        let manager = state
-            .manager
-            .clone()
-            .context("KWin window management protocol unavailable")?;
+        let manager = state.manager.clone().ok_or(ProtocolUnavailable)?;
         Ok(Self {
             connection,
             queue,
@@ -239,6 +244,7 @@ struct PopupRecord {
 struct WindowIds {
     uuids: Vec<String>,
     popup_owners: HashMap<u64, PopupRecord>,
+    native_wayland: HashSet<u64>,
 }
 
 impl WindowIds {
@@ -263,6 +269,24 @@ impl WindowIds {
         self.uuids
             .get(usize::try_from(id.checked_sub(0xE000_0000)?).ok()?)
             .cloned()
+    }
+
+    fn mark_top_level(&mut self, id: u64, native_wayland: bool) {
+        self.popup_owners.remove(&id);
+        if native_wayland {
+            self.native_wayland.insert(id);
+        } else {
+            self.native_wayland.remove(&id);
+        }
+    }
+
+    fn mark_popup(&mut self, id: u64, record: PopupRecord) {
+        self.popup_owners.insert(id, record);
+        self.native_wayland.remove(&id);
+    }
+
+    fn is_native_wayland(&self, id: u64) -> bool {
+        !self.popup_owners.contains_key(&id) && self.native_wayland.contains(&id)
     }
 }
 
@@ -331,6 +355,16 @@ pub(crate) fn popup_owner(window_id: u64) -> Option<String> {
         .map(|record| record.owner.clone())
 }
 
+/// Whether the adapter last observed `window_id` as a native Wayland
+/// (non-XWayland, non-popup) top-level window. Fails closed (`false`) for
+/// XWayland, popup, unknown, or unverified handles. Callers must still gate on
+/// [`knows_window`] before querying or acting on KWin state.
+pub(crate) fn is_native_wayland(window_id: u64) -> bool {
+    ids()
+        .lock()
+        .is_ok_and(|ids| ids.is_native_wayland(window_id))
+}
+
 /// `windows` without KWin popups: a menu or tooltip belongs to a window and is
 /// never the one a caller means by naming only its application.
 pub(crate) fn without_popups(mut windows: Vec<WindowInfo>) -> Vec<WindowInfo> {
@@ -351,7 +385,7 @@ pub(crate) fn register_popup(uuid: &str, owner: &str) -> u64 {
         owner: owner.into(),
         pid: 7,
     };
-    registry.popup_owners.insert(id, record);
+    registry.mark_popup(id, record);
     id
 }
 
@@ -495,9 +529,12 @@ fn popup_z_index(top_level_stacking_len: usize, stacking: i64) -> usize {
     top_level_stacking_len.saturating_add(usize::try_from(stacking).unwrap_or(0))
 }
 
-// Address the compositor's already verified unique owner directly. Older
-// helpers have no GetPopups method and keep normal top-level enumeration.
-async fn popups(connection: &zbus::Connection, owner: &str) -> anyhow::Result<Vec<Popup>> {
+// Address the compositor's already verified unique owner directly.
+async fn ask_helper(
+    connection: &zbus::Connection,
+    owner: &str,
+    method: &str,
+) -> anyhow::Result<String> {
     let proxy = zbus::Proxy::new(
         connection,
         owner,
@@ -505,8 +542,57 @@ async fn popups(connection: &zbus::Connection, owner: &str) -> anyhow::Result<Ve
         "org.cua.KWinTarget",
     )
     .await?;
-    let json: String = proxy.call("GetPopups", &()).await?;
+    Ok(proxy.call(method, &()).await?)
+}
+
+// Older helpers have no GetPopups method and keep normal top-level enumeration.
+async fn popups(connection: &zbus::Connection, owner: &str) -> anyhow::Result<Vec<Popup>> {
+    let json = ask_helper(connection, owner, "GetPopups").await?;
     Ok(serde_json::from_str(&json)?)
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+pub(crate) struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// One window in a helper's `GetWindows` reply: its frame, and the client's own
+/// surface with any shadow it draws. Older helpers report no surface.
+#[derive(serde::Deserialize)]
+pub(crate) struct Placement {
+    uuid: String,
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(flatten)]
+    pub frame: Rect,
+    pub surface: Option<Rect>,
+}
+
+fn placement_in(windows: &str, uuid: &str) -> anyhow::Result<Option<Placement>> {
+    Ok(serde_json::from_str::<Vec<Placement>>(windows)?
+        .into_iter()
+        .find(|window| same_uuid(&window.uuid, uuid))
+        .filter(|window| window.pid != 0))
+}
+
+/// Where the helper says the window is now. `None` without a helper, when
+/// `window_id` is not an allowed top-level KWin window, or when the helper
+/// omits a non-zero owning PID.
+pub(crate) fn placement(window_id: u64) -> Option<Placement> {
+    if !knows_window(window_id) || popup_owner(window_id).is_some() {
+        return None;
+    }
+    let uuid = uuid_for(window_id)?;
+    run(async move {
+        let connection = zbus::Connection::session().await?;
+        let owner = owner(&connection).await?;
+        placement_in(&ask_helper(&connection, &owner, "GetWindows").await?, &uuid)
+    })
+    .ok()
+    .flatten()
 }
 
 async fn capture_pid(
@@ -533,6 +619,24 @@ async fn capture_pid(
         })
         .map(|popup| popup.pid)
         .context("KWin popup ownership no longer verified")
+}
+
+/// Whether KWin's `getWindowInfo` properties identify a native Wayland window.
+///
+/// KWin's `getWindowInfo` exposes no explicit `x11Client` or `isWayland` key
+/// (Plasma 6.3 through 6.8). `X11Window::manage` and `X11Window::track` always
+/// call `ClientMachine::resolve`, populating `clientMachine` with a non-empty
+/// hostname (defaulting to `"localhost"` when `WM_CLIENT_MACHINE` is unset),
+/// whereas `WaylandWindow` never resolves `m_clientMachine` (leaving
+/// `clientMachine` empty) while overriding `isLocalhost()` to `true`.
+/// Missing, wrong-typed, non-empty `clientMachine`, or non-local entries fail
+/// closed so XWayland windows are never attested as native Wayland.
+fn properties_are_native_wayland(properties: &Properties) -> bool {
+    text(properties, "clientMachine").is_ok_and(str::is_empty)
+        && properties
+            .get("localhost")
+            .and_then(|value| bool::try_from(value).ok())
+            == Some(true)
 }
 
 fn minimized(properties: &Properties) -> anyhow::Result<bool> {
@@ -596,12 +700,13 @@ pub fn list_windows() -> anyhow::Result<Vec<WindowInfo>> {
                     .context("KWin omitted desktops")?
                     .try_clone()?,
             )?;
+            let native_wayland = properties_are_native_wayland(&properties);
             let xid = {
                 let mut registry = ids()
                     .lock()
                     .map_err(|_| anyhow::anyhow!("KWin id registry poisoned"))?;
                 let id = registry.id_for(&uuid)?;
-                registry.popup_owners.remove(&id);
+                registry.mark_top_level(id, native_wayland);
                 id
             };
             windows.push(WindowInfo {
@@ -664,7 +769,7 @@ pub fn list_windows() -> anyhow::Result<Vec<WindowInfo>> {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("KWin id registry poisoned"))?;
                 let id = registry.id_for(&popup.uuid)?;
-                registry.popup_owners.insert(
+                registry.mark_popup(
                     id,
                     PopupRecord {
                         owner: popup.parent,
@@ -715,8 +820,16 @@ pub fn activate(window_id: u64, pid: Option<u32>) -> anyhow::Result<()> {
     if popup_owner(window_id).is_some() {
         return Ok(());
     }
-    let plasma = Plasma::connect(Connection::connect_to_env()?)
-        .context("foreground_unavailable: KWin window management protocol unavailable")?;
+    let plasma = Plasma::connect(Connection::connect_to_env()?).map_err(|error| {
+        let base = "foreground_unavailable: KWin window management protocol unavailable";
+        let hint = is_protocol_unavailable(&error)
+            .then(super::kwin_access::input_refusal_hint)
+            .flatten();
+        match hint {
+            Some(hint) => anyhow::anyhow!("{base}. {hint}"),
+            None => error.context(base),
+        }
+    })?;
     request_active(plasma, uuid)
         .context("foreground_unavailable: KWin did not confirm the window became active")
 }
@@ -1689,5 +1802,92 @@ mod tests {
             decode(1, 1, 4, 6, &[0; 3]).unwrap_err().to_string(),
             "KWin screenshot data length mismatch"
         );
+    }
+
+    #[test]
+    fn a_placement_has_a_surface_only_from_a_helper_that_reports_it() {
+        let windows = r#"[
+            {"uuid":"a","pid":42,"x":10,"y":20,"w":500,"h":347,"surface":{"x":-16,"y":-3,"w":552,"h":399}},
+            {"uuid":"old","pid":42,"x":10,"y":20,"w":500,"h":347,"title":"no surface"},
+            {"uuid":"zero","pid":0,"x":10,"y":20,"w":500,"h":347},
+            {"uuid":"nopid","x":10,"y":20,"w":500,"h":347}]"#;
+        let placed = placement_in(windows, "{a}").unwrap().unwrap();
+        assert_eq!(placed.pid, 42);
+        assert_eq!((placed.frame.x, placed.frame.h), (10, 347));
+        assert_eq!(placed.surface.map(|s| (s.x, s.w)), Some((-16, 552)));
+        let old = placement_in(windows, "old").unwrap().unwrap();
+        assert_eq!(old.pid, 42);
+        assert!(old.surface.is_none());
+        assert!(placement_in(windows, "zero").unwrap().is_none());
+        assert!(placement_in(windows, "nopid").unwrap().is_none());
+        assert!(placement_in(windows, "missing").unwrap().is_none());
+        assert!(placement_in(
+            r#"[{"uuid":"neg","pid":-1,"x":10,"y":20,"w":500,"h":347}]"#,
+            "neg"
+        )
+        .is_err());
+        assert!(placement_in("not json", "a").is_err());
+        assert!(placement(0).is_none());
+    }
+
+    #[test]
+    fn native_wayland_properties_reject_xwayland_and_fail_closed() {
+        let props = |client_machine: Option<OwnedValue>, localhost: Option<OwnedValue>| {
+            let mut map = Properties::new();
+            if let Some(value) = client_machine {
+                map.insert("clientMachine".into(), value);
+            }
+            if let Some(value) = localhost {
+                map.insert("localhost".into(), value);
+            }
+            map
+        };
+        let str_val = |value: &'static str| OwnedValue::from(zbus::zvariant::Str::from(value));
+
+        assert!(properties_are_native_wayland(&props(
+            Some(str_val("")),
+            Some(OwnedValue::from(true)),
+        )));
+        for rejected in [
+            // Local and remote XWayland windows always resolve a non-empty clientMachine.
+            props(Some(str_val("localhost")), Some(OwnedValue::from(true))),
+            props(Some(str_val("workstation")), Some(OwnedValue::from(true))),
+            props(Some(str_val("remotehost")), Some(OwnedValue::from(false))),
+            props(Some(str_val(" ")), Some(OwnedValue::from(true))),
+            // Unresolved Window / InternalWindow leaves localhost false.
+            props(Some(str_val("")), Some(OwnedValue::from(false))),
+            // Missing or wrong-typed fields fail closed.
+            props(None, Some(OwnedValue::from(true))),
+            props(Some(str_val("")), None),
+            props(None, None),
+            props(Some(OwnedValue::from(0i32)), Some(OwnedValue::from(true))),
+            props(Some(str_val("")), Some(OwnedValue::from(1i32))),
+        ] {
+            assert!(!properties_are_native_wayland(&rejected), "{rejected:?}");
+        }
+    }
+
+    #[test]
+    fn window_ids_track_native_wayland_and_clear_for_xwayland_or_popups() {
+        let mut ids = WindowIds::default();
+        let id = ids.id_for("surface-kind").unwrap();
+        assert!(!ids.is_native_wayland(id));
+        assert!(!ids.is_native_wayland(0xE000_9999));
+
+        ids.mark_top_level(id, true);
+        assert!(ids.is_native_wayland(id));
+
+        ids.mark_top_level(id, false);
+        assert!(!ids.is_native_wayland(id));
+
+        ids.mark_top_level(id, true);
+        ids.mark_popup(
+            id,
+            PopupRecord {
+                owner: "parent".into(),
+                pid: 42,
+            },
+        );
+        assert!(!ids.is_native_wayland(id));
     }
 }

@@ -1278,7 +1278,7 @@ impl SiblingShares {
     }
 }
 
-fn is_web_content_role(role: &str) -> bool {
+pub(crate) fn is_web_content_role(role: &str) -> bool {
     let normalized = role
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())

@@ -77,6 +77,7 @@ pub mod chooser_client;
 pub mod clipboard;
 pub mod config_file;
 pub mod consent;
+pub mod coordinate_space;
 pub mod cursor_events;
 pub mod cursor_hook;
 pub mod cursor_sampler;

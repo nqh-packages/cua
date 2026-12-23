@@ -553,7 +553,9 @@ impl Tool for GetWindowStateTool {
                             .put_image(session_id.as_deref(), pid, read);
                     }
                     if !observation_only {
-                        screenshot_resize_scale = Some(orig_w as f64 / w as f64);
+                        screenshot_resize_scale = Some(
+                            cua_driver_core::element_frame::capture_scale((w, h), (orig_w, orig_h)),
+                        );
                     }
                     Some((png, file_path, w, h, orig_w, orig_h, bounds, scale))
                 }
@@ -575,6 +577,9 @@ impl Tool for GetWindowStateTool {
 
         // Capture screenshot dimensions before consuming.
         let screenshot_dims = screenshot.as_ref().map(|(_, _, w, h, _, _, _, _)| (*w, *h));
+        let screenshot_original_dims = screenshot
+            .as_ref()
+            .map(|(_, _, _, _, orig_w, orig_h, _, _)| (*orig_w, *orig_h));
         let screenshot_file_path = screenshot
             .as_ref()
             .and_then(|(_, fp, _, _, _, _, _, _)| fp.clone());
@@ -953,6 +958,16 @@ impl Tool for GetWindowStateTool {
         if let Some((sw, sh)) = screenshot_dims {
             structured["screenshot_width"] = serde_json::json!(sw);
             structured["screenshot_height"] = serde_json::json!(sh);
+            if let Some(orig) = screenshot_original_dims {
+                cua_driver_core::element_frame::publish_frame_dimensions(
+                    &mut structured,
+                    (sw, sh),
+                    orig,
+                );
+            }
+            if !observation_only {
+                cua_driver_core::element_frame::publish_coordinate_space(&mut structured, sw, sh);
+            }
             // Surface 7: emit an explicit `screenshot_mime_type` on the
             // structured payload so consumers don't have to sniff the magic
             // bytes off the base64 PNG (`iVBOR` = PNG, `/9j/` = JPEG) to
@@ -1026,6 +1041,7 @@ impl Tool for GetWindowStateTool {
                 cua_driver_core::window_inspection::BrowserChromeCaptureCoverage::MayBeIncomplete,
             ),
         );
+        cua_driver_core::element_frame::publish_window_coordinate_frame(&mut structured);
         if display_only {
             cua_driver_core::window_state_view::mark_display_only(&mut structured);
         }
@@ -1355,6 +1371,7 @@ pub(crate) fn build_observations(
                 value,
                 frame: node
                     .frame
+                    .filter(|frame| frame.iter().all(|v| v.is_finite()))
                     .map(|[x, y, w, h]| cua_driver_contract::ElementFrame { x, y, w, h }),
                 parent_index: node.parent_element_index.map(|index| index as u64),
                 in_web_content: node.in_web_content.then_some(true),
@@ -1376,6 +1393,7 @@ fn element_entry(node: &crate::ax::tree::AXNode, snapshot_id: Option<u32>) -> se
         .or_else(|| node.identifier.clone());
     let frame = node
         .frame
+        .filter(|frame| frame.iter().all(|v| v.is_finite()))
         .map(|[x, y, w, h]| serde_json::json!({ "x": x, "y": y, "w": w, "h": h }));
     let mut entry = serde_json::json!({
         "role": node.role,
@@ -1437,7 +1455,7 @@ fn element_entry(node: &crate::ax::tree::AXNode, snapshot_id: Option<u32>) -> se
     // as 0.0/0.0 on non-range controls (checkboxes, radios), which
     // would be pure noise on every two-state element.
     if let (Some(min), Some(max)) = (node.min_value, node.max_value) {
-        if max > min {
+        if min.is_finite() && max.is_finite() && max > min {
             entry["min"] = serde_json::json!(min);
             entry["max"] = serde_json::json!(max);
         }
@@ -2218,6 +2236,73 @@ mod tests {
         assert_eq!(frame["y"], 2.5);
         assert_eq!(frame["w"], 33.0);
         assert_eq!(frame["h"], 44.0);
+    }
+
+    #[test]
+    fn non_finite_frames_and_ranges_are_omitted_so_contract_validation_succeeds() {
+        let mut bad_element = node(
+            Some(0),
+            "AXTextArea",
+            Some("Body"),
+            1,
+            None,
+            Some([f64::NAN, 10.0, 200.0, 40.0]),
+            vec![],
+        );
+        bad_element.min_value = Some(0.0);
+        bad_element.max_value = Some(f64::INFINITY);
+
+        let mut bad_observation = node(
+            None,
+            "AXStaticText",
+            Some("Heading"),
+            1,
+            Some(0),
+            Some([10.0, f64::INFINITY, 120.0, 24.0]),
+            vec![],
+        );
+        bad_observation.value = Some("Heading".into());
+
+        let valid_element = node(
+            Some(1),
+            "AXButton",
+            Some("Save"),
+            1,
+            None,
+            Some([-1200.0, 40.0, 80.0, 28.0]),
+            vec![],
+        );
+
+        let nodes = vec![bad_element, bad_observation, valid_element];
+        let elements = build_elements_array_with_token(&nodes, Some(7));
+        assert!(elements[0].get("frame").is_none());
+        assert!(elements[0].get("min").is_none());
+        assert!(elements[0].get("max").is_none());
+        assert_eq!(
+            elements[1]["frame"],
+            serde_json::json!({ "x": -1200.0, "y": 40.0, "w": 80.0, "h": 28.0 })
+        );
+
+        let observations = build_observations(&nodes);
+        assert_eq!(observations.len(), 1);
+        assert!(observations[0].frame.is_none());
+
+        let mut structured = serde_json::json!({
+            "window_id": 456,
+            "pid": 123,
+            "element_count": elements.len(),
+            "total_element_count": elements.len(),
+            "returned_element_count": elements.len(),
+            "elements_complete": false,
+            "tree_markdown": "",
+            "elements": elements,
+        });
+        cua_driver_core::element_query::publish_observations(&mut structured, observations, None);
+        assert_eq!(
+            cua_driver_contract::validate_success_output("get_window_state", structured),
+            Ok(true),
+            "omitting non-finite frames must pass get_window_state output validation"
+        );
     }
 
     #[test]
