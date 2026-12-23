@@ -126,7 +126,7 @@ fn page_unknown_action_error() {
     );
     let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
     assert!(
-        text.to_ascii_lowercase().contains("unknown action"),
-        "error text should mention 'Unknown action': {text}"
+        text.contains("\"definitely_not_a_real_action\" for action; accepted: get_text"),
+        "error text should name the bad action and the accepted ones: {text}"
     );
 }
