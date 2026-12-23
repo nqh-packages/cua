@@ -18,7 +18,7 @@ Installed as `cua-driver-local`. Fork-only additions on top of upstream (each wi
   - Background clicks send the off-screen (-1, -1) press only to apps that draw with Chromium (`needs_activation_primer`); a native app acted on it as a second click.
   - `AXOpen` that ends in an AX error an app also returns after opening is reported as sent and not verified, not as failed.
   - `menu_open_would_raise` counts only windows that overlap the target, so menus open on an agent display.
-- `invoke_menu` refuses a path that stops at a menu and lists its items; a value outside a schema's `enum` is refused for every tool (`unlisted_value`); an unresolved window on another Space names the Window-menu route.
+- `invoke_menu` refuses a path that stops at a menu and lists its items, on both its routes; a value outside a schema's `enum` is refused for every tool (`unlisted_value`); an unresolved window on another Space names the Window-menu route.
 - Test kit: `cua-driver-testkit/src/paths.rs` finds the driver built with the running test in Cargo's new `build/<crate>/<hash>/out` layout; upstream falls back to an old release build there.
 
 ## Feedback from agents

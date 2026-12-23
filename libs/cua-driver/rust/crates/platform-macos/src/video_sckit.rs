@@ -70,6 +70,14 @@ pub enum FinishWaitError {
 impl std::fmt::Display for FinishWaitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            // SCRecordingOutput's words for a stream that never sent a frame.
+            Self::Failed(error) if error.contains("first sample buffer") => write!(
+                f,
+                "nothing was recorded, because macOS sent no video frame. Screenshots are taken \
+                 another way and still work. If `screencapture -V 2 test.mov` records nothing \
+                 either, screen recording is stuck for the whole Mac until the user logs out or \
+                 restarts it"
+            ),
             Self::Failed(error) => write!(f, "SCRecordingOutput failed to write the recording: {error}"),
             Self::TimedOut(timeout) => write!(
                 f,
@@ -322,6 +330,18 @@ mod tests {
             "wait returned before the finish callback"
         );
         finisher.join().unwrap();
+    }
+
+    #[test]
+    fn a_stream_without_frames_is_not_blamed_on_the_file() {
+        let text = FinishWaitError::Failed(
+            "Failed due to failure to process first sample buffer".into(),
+        )
+        .to_string();
+        assert!(text.contains("macOS sent no video frame"), "{text}");
+        assert!(FinishWaitError::Failed("disk full".into())
+            .to_string()
+            .contains("disk full"));
     }
 
     #[test]

@@ -1206,6 +1206,12 @@ unsafe fn invoke_path_in_background(
     CFRelease(menu_bar as CFTypeRef);
     let target = target.map_err(BackgroundPressError::Other)?;
     set_messaging_timeout(target);
+    if let Some(titles) = submenu_titles(target) {
+        CFRelease(target as CFTypeRef);
+        return Err(BackgroundPressError::Other(stops_at_a_menu_error(
+            path, &titles,
+        )));
+    }
     let is_save = item_is_save(target);
     let mut primed = false;
     // The activation record may have gone out even when a later make-key
