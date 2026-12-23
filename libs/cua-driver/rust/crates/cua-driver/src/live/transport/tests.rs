@@ -175,7 +175,7 @@ async fn a_blocked_writer_cannot_delay_actor_revocation() {
         // the only action slot. No platform call needs to run in this test.
         for req in [
             json!({"jsonrpc":"2.0","method":"initialize","id":1}),
-            json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"computer","arguments":{}},"id":2}),
+            json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"computer","arguments":{"intent":"look"}},"id":2}),
             json!({"jsonrpc":"2.0","method":"ping","id":3}),
             interrupt,
         ] {

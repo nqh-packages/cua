@@ -796,7 +796,7 @@ mod tests {
         let sessions = Arc::new(Sessions::default());
         let post = |id: u64, method: &str, session: Option<&str>| {
             let params = if method == "tools/call" {
-                json!({"name": "get_config", "arguments": {}})
+                json!({"name": "get_config", "arguments": {"intent": "test"}})
             } else {
                 json!({})
             };
@@ -958,7 +958,7 @@ mod tests {
         let (driver, sdk, calls) = crate::probe_sdk().await;
         let call = || {
             dispatch(
-                br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_screen_size","arguments":{}}}"#,
+                br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_screen_size","arguments":{"intent":"test"}}}"#,
                 &sdk,
                 "http-pending",
             )

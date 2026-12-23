@@ -839,6 +839,7 @@ pub fn advertised_risk_for(tool: &str) -> RiskAssessment {
         | "run_steps"
         | "run_script"
         | "act"
+        | "submit_feedback"
         | "invoke_menu"
         | "invoke_menu_extra"
         | "launch_app"

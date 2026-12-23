@@ -73,7 +73,7 @@ class Mcp:
                 return msg
 
     def call(self, tool, args):
-        r = self.rpc("tools/call", {"name": tool, "arguments": args})["result"]
+        r = self.rpc("tools/call", {"name": tool, "arguments": {"intent": "test", **args}})["result"]
         text = " ".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
         return bool(r.get("isError")), text
 
@@ -97,7 +97,7 @@ def check(name, ok, detail):
 
 d = Mcp()
 for _ in range(30):
-    r = d.rpc("tools/call", {"name": "list_windows", "arguments": {}})["result"]
+    r = d.rpc("tools/call", {"name": "list_windows", "arguments": {"intent": "test"}})["result"]
     by = {w.get("title"): w for w in r.get("structuredContent", {}).get("windows", [])}
     if "A" in by and "B" in by and "X" in by:
         break

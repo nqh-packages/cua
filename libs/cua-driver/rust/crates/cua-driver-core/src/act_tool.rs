@@ -27,6 +27,7 @@ use crate::{
         MAX_BATCH_MS, RUN_STEPS_TOOL,
     },
     chooser_client::{Candidate, Choice, Chooser},
+    local_log,
     protocol::{Content, ToolResult},
     tool::{RegistrySlot, Tool, ToolDef, ToolRegistry},
     window_state_view::DEFAULT_MAX_ELEMENTS,
@@ -66,7 +67,7 @@ impl ActTool {
             return;
         };
         let mut line = json!({
-            "at": unix_seconds(),
+            "at": local_log::unix_seconds(),
             "wanted": wanted,
             "app": report["window"]["app"],
         });
@@ -84,9 +85,7 @@ impl ActTool {
         ] {
             line[key] = report[key].clone();
         }
-        if let Err(error) = append_private(path, &line) {
-            tracing::warn!("act: could not write {}: {error}", path.display());
-        }
+        local_log::append(path, &line);
     }
 }
 
@@ -103,8 +102,9 @@ impl Tool for ActTool {
                 not the goal (\"empty the trash\").\n\
                 \n\
                 `clicked:true` names the `control` it clicked; check that it is the one you meant. \
-                `clicked:false` means nothing was clicked: `reason` is none, unsure, several or \
-                unavailable, and `controls` lists what is there, so click by element_token next. \
+                `clicked:false` means nothing was clicked: `reason` is none, unread (the window could \
+                not be read in full, so look with a `query` or try again), unsure, several or unavailable, and `controls` \
+                lists what is there, so click by element_token next. \
                 For example, {\"click\":\"the Reply button\",\"app\":\"Mail\",\"expect\":[{\"name\":\"Send\"}]}"
                 .into(),
             input_schema: json!({
@@ -144,23 +144,6 @@ impl Tool for ActTool {
         self.record(&wanted, &result);
         result
     }
-}
-
-fn append_private(path: &std::path::Path, line: &Value) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(path)?
-        .write_all(format!("{line}\n").as_bytes())
-}
-
-fn unix_seconds() -> u64 {
-    std::time::SystemTime::UNIX_EPOCH
-        .elapsed()
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// One clickable row: what the model reads and the token that clicks it.
@@ -215,7 +198,8 @@ impl ActTool {
             "ms": { "read": started.elapsed().as_millis() as u64 },
         });
         if controls.is_empty() {
-            return Ok(hand_back(report, "none", &controls, &wanted, started));
+            let reason = nothing_fits(&read, &mut report);
+            return Ok(hand_back(report, reason, &controls, &wanted, started));
         }
 
         let candidates: Vec<Candidate> = controls.iter().map(|c| c.candidate.clone()).collect();
@@ -242,6 +226,10 @@ impl ActTool {
         let control = match settle(&choice, &controls) {
             Ok(control) => control,
             Err((reason, shown)) => {
+                let reason = match reason {
+                    "none" => nothing_fits(&read, &mut report),
+                    other => other,
+                };
                 return Ok(hand_back(report, reason, shown, &wanted, started));
             }
         };
@@ -256,6 +244,18 @@ impl ActTool {
             .await;
         report["ms"]["click"] = json!(clicking.elapsed().as_millis() as u64);
         Ok(clicked(report, control, result, started))
+    }
+}
+
+/// "none" only when the whole window was read. A control missing from a cut
+/// short read may well be there.
+fn nothing_fits(read: &Read, report: &mut Value) -> &'static str {
+    match &read.incomplete {
+        Some(why) => {
+            report["error"] = json!(why);
+            "unread"
+        }
+        None => "none",
     }
 }
 
@@ -453,6 +453,10 @@ fn hand_back<'c>(
 ) -> ToolResult {
     let why = match reason {
         "none" => format!("no control here fits \"{wanted}\""),
+        "unread" => format!(
+            "\"{wanted}\" is not in the part of the window that could be read ({}). Look for it with get_window_state and a `query`, or try again",
+            report["error"].as_str().unwrap_or("no reason given")
+        ),
         "unsure" => format!("not sure which control \"{wanted}\" is"),
         "several" => format!("several controls are named like \"{wanted}\""),
         _ => format!(

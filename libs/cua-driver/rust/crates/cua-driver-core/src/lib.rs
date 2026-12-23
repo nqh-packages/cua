@@ -96,11 +96,13 @@ pub mod fast_path;
 pub mod health_report;
 pub mod image_utils;
 pub mod input_pacing;
+pub mod intent;
 pub mod interactive_input;
 #[cfg(any(unix, windows))]
 pub mod ipc;
 pub mod key_pacing;
 pub mod launch_guard;
+pub mod local_log;
 pub mod mcp_result;
 pub mod page;
 pub mod paths;

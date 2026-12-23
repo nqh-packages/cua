@@ -25,6 +25,14 @@ use cua_driver_core::tool_schema::shared_schema_violations;
 use cua_driver_testkit::RawDriver;
 use serde_json::{json, Value};
 
+/// A contract's input schema as the tool list shows it: the SDK contract has
+/// no `intent`, and every listed tool requires one.
+fn listed_schema(contract: &Value) -> Value {
+    let mut schema = contract.clone();
+    cua_driver_core::intent::require(&mut schema);
+    schema
+}
+
 #[test]
 fn registered_tool_contracts_match_on_active_backend() {
     let Some(mut driver) = RawDriver::spawn() else {
@@ -182,7 +190,7 @@ fn portable_desktop_contracts_are_accepted_by_active_backend() {
             .or_else(|| live.get("input_schema"))
             .unwrap_or(&Value::Null);
         violations.extend(
-            schema_subset_violations(&contract.input_schema, live_schema)
+            schema_subset_violations(&listed_schema(&contract.input_schema), live_schema)
                 .into_iter()
                 .map(|violation| format!("{}: {violation}", contract.name)),
         );
@@ -275,7 +283,8 @@ fn canonical_cursor_contracts_match_active_backend() {
             contract.name
         );
         assert_eq!(
-            live["inputSchema"], contract.input_schema,
+            live["inputSchema"],
+            listed_schema(&contract.input_schema),
             "{} input schema",
             contract.name
         );

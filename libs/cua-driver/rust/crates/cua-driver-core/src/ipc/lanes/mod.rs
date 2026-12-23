@@ -188,6 +188,16 @@ pub enum Dispatch {
     Request(Admitted),
 }
 
+/// A stop is never refused, so it may leave its intent out.
+fn only_stops(arguments: &Value) -> bool {
+    arguments.as_object().is_some_and(|fields| {
+        fields.get("stop") == Some(&json!(true))
+            && fields
+                .keys()
+                .all(|key| key == "stop" || key == crate::intent::INTENT_ARG)
+    })
+}
+
 impl Commands {
     pub fn admit(&mut self, req: Request, active: Option<&Value>) -> Result<Dispatch, Response> {
         let Some(id) = &req.id else {
@@ -216,9 +226,10 @@ impl Commands {
         let era = self.0.validate(&req)?;
         let stop = req.method == "stop"
             || (req.method == "tools/call"
-                && req.params.as_ref().is_some_and(|p| {
-                    p["name"] == "computer" && p["arguments"] == json!({"stop":true})
-                }));
+                && req
+                    .params
+                    .as_ref()
+                    .is_some_and(|p| p["name"] == "computer" && only_stops(&p["arguments"])));
         let admitted = Admitted {
             id: id.clone(),
             request: req,

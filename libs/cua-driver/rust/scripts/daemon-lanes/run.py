@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 clock = time.monotonic_ns
-CALL = {"name": "get_config", "arguments": {}}
+CALL = {"name": "get_config", "arguments": {"intent": "measure a call"}}
 
 
 @contextlib.contextmanager
@@ -187,7 +187,7 @@ def idle(path, proxy, native, driver, env, args):
         for i in range(args.cli_samples + 3):
             t = clock()
             proc = subprocess.run(
-                [driver, "call", "get_config", "{}", "--socket", path],
+                [driver, "call", "get_config", '{"intent": "measure a call"}', "--socket", path],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 env=env,

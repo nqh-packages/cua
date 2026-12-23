@@ -390,6 +390,8 @@ pub(crate) struct Read {
     /// Display-only rows: text no action can target.
     pub observations: Vec<Value>,
     pub markdown: String,
+    /// Why rows of the window may be missing, when the read was cut short.
+    pub incomplete: Option<String>,
 }
 
 /// An element found by description.
@@ -742,6 +744,13 @@ impl<'a> Locator<'a> {
             _ => Vec::new(),
         };
         let (elements, observations) = (rows("elements"), rows("observations"));
+        let incomplete = (state["degraded"] == true || state["truncated"] == true).then(|| {
+            ["degraded_reason", "truncation_reason"]
+                .iter()
+                .find_map(|key| state[*key].as_str())
+                .unwrap_or("the read was cut short")
+                .to_owned()
+        });
         let markdown = match state.get_mut("tree_markdown").map(Value::take) {
             Some(Value::String(text)) => text,
             _ => String::new(),
@@ -751,6 +760,7 @@ impl<'a> Locator<'a> {
             elements,
             observations,
             markdown,
+            incomplete,
         })
     }
 
@@ -1680,6 +1690,7 @@ mod tests {
             elements,
             observations: Vec::new(),
             markdown: markdown.to_owned(),
+            incomplete: None,
         }
     }
 

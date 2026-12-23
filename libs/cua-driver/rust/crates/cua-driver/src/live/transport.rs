@@ -16,6 +16,7 @@ use super::{apps, browser, preview, program, text, Journal, Live};
 use crate::proxy::Registry;
 use anyhow::Result;
 use cua_driver_core::{
+    intent,
     ipc::lanes::{
         Admitted, Commands, Dispatch, FrameWriter, Lines, Message as Event, TargetEpoch,
         MAX_COMMAND,
@@ -126,11 +127,20 @@ impl Desktop {
             .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name))
     }
 
-    fn route(&self, req: &Request, name: &str, args: Value) -> Result<Call, String> {
+    fn route(
+        &self,
+        req: &Request,
+        name: &str,
+        args: Value,
+        why: Option<&str>,
+    ) -> Result<Call, String> {
         // The forwarded call keeps the caller's metadata, so the registry
         // admits it in the same protocol era as a legacy call.
         let meta = req.params.as_ref().and_then(|p| p.get("_meta"));
-        let forward = |tool: &str, arguments: Value| {
+        let forward = |tool: &str, mut arguments: Value| {
+            if let (Some(why), Some(arguments)) = (why, arguments.as_object_mut()) {
+                arguments.insert(intent::INTENT_ARG.into(), json!(why));
+            }
             let mut params = json!({"name":tool,"arguments":arguments});
             if let Some(meta) = meta {
                 params["_meta"] = meta.clone();
@@ -210,6 +220,7 @@ fn recording_tool(members: &[&Value]) -> Value {
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
+                .filter(|name| *name != intent::INTENT_ARG)
                 .collect();
             format!(
                 "{}({})",
@@ -255,12 +266,22 @@ fn tools(live: &Live, desktop: Option<&Desktop>) -> Value {
             list.push(recording.tool.clone());
         }
     }
+    for tool in tools["tools"].as_array_mut().expect("tool list") {
+        intent::require(&mut tool["inputSchema"]);
+    }
     tools
 }
 
-fn parse_call(req: &Request, desktop: Option<&Desktop>) -> Result<Call, String> {
-    let call = req.tool_call().map_err(|_| "missing tool")?;
-    match (call.name.as_str(), desktop) {
+/// The call and, unless the registry logs it, its intent.
+fn parse_call(
+    req: &Request,
+    desktop: Option<&Desktop>,
+    tools: &Value,
+) -> Result<(Call, Option<String>), String> {
+    let mut call = req.tool_call().map_err(|_| "missing tool")?;
+    let refusal = intent::missing(&call.name, &call.args, tools);
+    let why = intent::take(&Value::Null, &mut call.args);
+    let parsed = match (call.name.as_str(), desktop) {
         ("computer", _) => serde_json::from_value(call.args)
             .map(Call::Turn)
             .map_err(|e| format!("Invalid program, nothing sent: {e}")),
@@ -270,8 +291,14 @@ fn parse_call(req: &Request, desktop: Option<&Desktop>) -> Result<Call, String> 
         ("browser", Some(d)) if d.browser => browser::Request::parse(&call.args)
             .map(Call::Browser)
             .map_err(|e| format!("Invalid browser request, nothing sent: {e}")),
-        (name, Some(desktop)) => desktop.route(req, name, call.args),
+        (name, Some(desktop)) => desktop.route(req, name, call.args, why.as_deref()),
         (_, None) => Err("unknown tool".into()),
+    }?;
+    match (parsed, refusal) {
+        (Call::Turn(turn), _) if turn.stop => Ok((Call::Turn(turn), why)),
+        (_, Some(refusal)) => Err(refusal),
+        (Call::Forward(request), None) => Ok((Call::Forward(request), None)),
+        (parsed, None) => Ok((parsed, why)),
     }
 }
 
@@ -621,20 +648,25 @@ async fn requests(
         }
         let token = req.params.as_ref().unwrap_or(&Value::Null)["_meta"]["progressToken"].clone();
         let method = req.method.clone();
+        let tool = req.params.as_ref().unwrap_or(&Value::Null)["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let streaming = req
             .params
             .as_ref()
             .is_some_and(|p| p["_meta"]["ai.cua/stream"] == true);
-        let call = if let Some(d) = registry {
+        let started = std::time::Instant::now();
+        let (call, why) = if let Some(d) = registry {
             if let Err(reply) =
                 mcp_wire::validate_tool_call(&req, id.clone(), era, d.direct.sdk.inventory())
             {
                 out.send(reply)?;
                 continue;
             }
-            Call::Forward(req)
+            (Call::Forward(req), None)
         } else {
-            match parse_call(&req, desktop) {
+            match parse_call(&req, desktop, &tools) {
                 Ok(call) => call,
                 Err(message) => {
                     let reply = Response::error(id, -32602, message);
@@ -784,7 +816,20 @@ async fn requests(
             progress(out, &token, n, total, ok)?;
         }
         out.epoch(live.ready().map_or(0, |(v, _)| v.id));
-        let reply = reply.unwrap_or_else(|| Response::ok(id, log.finish(live.ready())));
+        let reply = reply.unwrap_or_else(|| {
+            let detail = log.finish(live.ready());
+            if let Some(why) = &why {
+                intent::record(&intent::Finished {
+                    tool: &tool,
+                    intent: why,
+                    session: None,
+                    ok: detail["isError"] != true,
+                    detail: &detail["structuredContent"],
+                    ms: started.elapsed().as_millis() as u64,
+                });
+            }
+            Response::ok(id, detail)
+        });
         out.send(mcp_wire::finish_response(era, &method, reply))?;
     }
 }

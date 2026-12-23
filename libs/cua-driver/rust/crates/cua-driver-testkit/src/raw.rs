@@ -174,8 +174,22 @@ impl RawDriver {
         })
     }
 
-    /// Write one JSON-RPC frame (newline-delimited) and flush.
+    /// Write one JSON-RPC frame, giving a tool call that has no `intent` one.
     pub fn send(&mut self, req: &Value) {
+        let mut req = req.clone();
+        if req["method"] == "tools/call" {
+            if let Some(params) = req["params"].as_object_mut() {
+                let args = params
+                    .entry("arguments")
+                    .or_insert_with(|| serde_json::json!({}));
+                *args = crate::driver::with_intent(args.take());
+            }
+        }
+        self.send_exactly(&req);
+    }
+
+    /// Write one JSON-RPC frame (newline-delimited) as it is and flush.
+    pub fn send_exactly(&mut self, req: &Value) {
         writeln!(self.stdin, "{}", serde_json::to_string(req).unwrap()).unwrap();
         let _ = self.stdin.flush();
     }

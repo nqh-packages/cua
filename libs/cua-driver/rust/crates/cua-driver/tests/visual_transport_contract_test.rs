@@ -38,7 +38,7 @@ fn visual_tool_inventory_advertises_the_versioned_contract() {
 
     assert_eq!(
         tool["inputSchema"]["required"],
-        serde_json::json!(["capture_id"])
+        serde_json::json!(["capture_id", "intent"])
     );
     assert_eq!(
         tool["outputSchema"]["anyOf"][0]["properties"]["schema"]["const"],

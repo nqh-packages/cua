@@ -6,7 +6,7 @@
 //! lists the registry itself, and `--pid` serves `computer` alone. Only
 //! ignored desktop tests list windows or send input.
 
-use cua_driver_testkit::RawDriver;
+use cua_driver_testkit::{with_intent, RawDriver};
 use serde_json::{json, Value};
 
 const MODERN: &str = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
@@ -136,6 +136,7 @@ fn packed_mcp_routes_exactly_the_listed_registry() {
             [
                 "format",
                 "image",
+                "intent",
                 "max_width",
                 "quality",
                 "query",
@@ -159,7 +160,8 @@ fn packed_mcp_routes_exactly_the_listed_registry() {
             json!({"steps":[{"cdp":"Page.navigate","params":{"url":"https://example.org/"}}],"tab":"t2","query":"Contact|Team"}),
             json!({"image":true,"format":"jpeg","quality":60,"max_width":600}),
         ] {
-            assert!(schema.is_valid(&valid), "{valid}");
+            assert!(schema.is_valid(&with_intent(valid.clone())), "{valid}");
+            assert!(!schema.is_valid(&valid), "{valid} has no intent");
         }
         for bad in [
             json!({"action":"get_browser_state","arguments":{}}),
@@ -179,7 +181,7 @@ fn packed_mcp_routes_exactly_the_listed_registry() {
             json!({"image":true,"max_width":0}),
             json!({"approved":true}),
         ] {
-            assert!(!schema.is_valid(&bad), "{bad}");
+            assert!(!schema.is_valid(&with_intent(bad.clone())), "{bad}");
             let reply = packed.call("browser", bad);
             assert_eq!(refusal(&reply).0, -32602);
             assert!(refusal(&reply)
@@ -195,7 +197,7 @@ fn packed_mcp_routes_exactly_the_listed_registry() {
     if !recording.is_empty() {
         let schema = &tools[expected.len()]["inputSchema"];
         assert_eq!(schema["properties"]["action"]["enum"], json!(recording));
-        assert_eq!(schema["required"], json!(["action"]));
+        assert_eq!(schema["required"], json!(["action", "intent"]));
         assert_eq!(schema["additionalProperties"], false);
         expected.push("recording");
     }
@@ -319,6 +321,67 @@ fn packed_mcp_routes_exactly_the_listed_registry() {
             assert_eq!(actual.get("error"), expected.get("error"), "{name}");
         }
     }
+}
+
+#[test]
+fn a_call_that_does_not_say_why_is_refused_on_every_surface() {
+    for args in [&["--direct"][..], &["--direct", "--legacy-mcp"][..]] {
+        let Some(mut client) = Client::start(args) else {
+            return;
+        };
+        for tool in client.tools() {
+            let required = tool["inputSchema"]["required"].as_array();
+            assert!(
+                required.is_some_and(|names| names.contains(&json!("intent"))),
+                "{tool}"
+            );
+        }
+        let mut names = vec!["get_config", "run_steps"];
+        if args.len() == 1 {
+            names.extend(["apps", "computer", "browser"]);
+        }
+        for name in names {
+            client.next += 1;
+            client.driver.send_exactly(
+                &json!({"jsonrpc":"2.0","id":client.next,"method":"tools/call",
+                    "params":{"name":name,"arguments":{}}}),
+            );
+            let reply = client.driver.recv();
+            assert_eq!(refusal(&reply).0, -32602, "{name}: {reply}");
+            assert!(refusal(&reply).1.contains("missing `intent`"), "{reply}");
+        }
+        if args.len() == 1 {
+            client.next += 1;
+            client.driver.send_exactly(
+                &json!({"jsonrpc":"2.0","id":client.next,"method":"tools/call",
+                    "params":{"name":"computer","arguments":{"stop":true}}}),
+            );
+            let reply = client.driver.recv();
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+        }
+        let reply = client.call("get_config", json!({}));
+        assert!(reply["result"]["structuredContent"].is_object(), "{reply}");
+        let root = client.driver.state_root().expect("isolated state");
+        let log = walk(root)
+            .into_iter()
+            .find(|p| p.ends_with("intents.jsonl"));
+        let log = std::fs::read_to_string(log.expect("intent log")).unwrap();
+        assert!(log.contains(r#""intent":"test""#), "{log}");
+    }
+}
+
+fn walk(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .flat_map(|entry| {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                walk(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
 }
 
 #[test]
@@ -482,7 +545,7 @@ fn daemon_packed_mcp_stream_serves_packed_surface_and_survives_client_disconnect
         "jsonrpc": "2.0",
         "id": 3,
         "method": "tools/call",
-        "params": {"name": "computer", "arguments": {}}
+        "params": {"name": "computer", "arguments": {"intent": "test"}}
     }));
     assert!(
         text(&unselected).contains("No app is selected") || unselected["result"]["isError"] == true,

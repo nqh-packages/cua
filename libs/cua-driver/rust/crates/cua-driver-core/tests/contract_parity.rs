@@ -43,6 +43,7 @@ fn canonical_core_contracts_match_live_registry() {
                     .or_insert_with(cua_driver_core::tool_schema::session_schema);
             }
         }
+        cua_driver_core::intent::require(&mut expected_schema);
         assert_eq!(entry["inputSchema"], expected_schema, "inputSchema");
         assert_eq!(
             entry["annotations"]["readOnlyHint"], contract.annotations.read_only,

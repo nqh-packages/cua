@@ -88,7 +88,7 @@ class MCP:
         raise TimeoutError("MCP response timeout; never replay the action")
 
     def tool(self, name, arguments):
-        return self.rpc("tools/call", {"name": name, "arguments": arguments})
+        return self.rpc("tools/call", {"name": name, "arguments": {"intent": "test", **arguments}})
 
     def close(self):
         self.process.stdin.close()

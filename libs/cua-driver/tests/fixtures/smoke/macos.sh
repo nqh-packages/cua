@@ -43,6 +43,7 @@ run_tool() {
     # Same trap I hit in scripts/linux-smoke.sh.
     local args
     if [[ -z "${2-}" ]]; then args='{}'; else args="$2"; fi
+    args=$(jq -c '{intent: "smoke test"} + .' <<<"$args")
     local out code first_line
     out=$("$DRIVER" call "$tool" "$args" 2>&1) ; code=$?
     first_line="${out%%$'\n'*}"
@@ -93,7 +94,7 @@ sleep 1.5
 echo "  Harness pid=$HARNESS_PID"
 
 # Resolve harness window via list_windows (so window_id is the real one).
-WIN_JSON=$("$DRIVER" call list_windows "{\"pid\":$HARNESS_PID}" 2>/dev/null)
+WIN_JSON=$("$DRIVER" call list_windows "{\"intent\":\"smoke test\",\"pid\":$HARNESS_PID}" 2>/dev/null)
 WIN_ID=$(printf '%s' "$WIN_JSON" \
     | python3 -c "import json,sys
 data=json.load(sys.stdin)

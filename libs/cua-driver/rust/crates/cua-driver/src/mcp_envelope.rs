@@ -717,7 +717,7 @@ mod tests {
         let service = Service::for_sdk(sdk.clone()).unwrap();
         let (mut client, task) = start(sdk.clone(), service);
         let mut binding = client.open().await;
-        let legacy = json!({"name": "get_screen_size", "arguments": {}});
+        let legacy = json!({"name": "get_screen_size", "arguments": {"intent": "test"}});
         let typed = |id: &str| {
             let mut envelope = envelope(id);
             envelope["operation"] = json!("call");

@@ -41,6 +41,7 @@ impl Chooser for ByLabel {
 
 struct Fake {
     def: ToolDef,
+    cut_short: bool,
     clicks: Arc<Mutex<Vec<String>>>,
 }
 
@@ -71,6 +72,7 @@ impl Tool for Fake {
             }]})),
             "get_window_state" => ToolResult::text("tree").with_structured(json!({
                 "pid": 42, "window_id": 7, "snapshot_id": "s1",
+                "truncated": self.cut_short, "truncation_reason": "app_unresponsive",
                 "tree_markdown": "- [1] AXButton \"Save\"\n",
                 "elements": [
                     row(1, "AXButton", "Save", json!({})),
@@ -115,6 +117,10 @@ struct Harness {
 
 impl Harness {
     fn new(agreed: bool) -> Self {
+        Self::reading(agreed, false)
+    }
+
+    fn reading(agreed: bool, cut_short: bool) -> Self {
         let clicks = Arc::<Mutex<Vec<String>>>::default();
         let chooser = Arc::new(ByLabel {
             agreed,
@@ -135,6 +141,7 @@ impl Harness {
                     idempotent: false,
                     open_world: false,
                 },
+                cut_short,
                 clicks: clicks.clone(),
             }));
         }
@@ -261,6 +268,15 @@ async fn hands_back_the_controls_instead_of_guessing() {
         );
         assert!(harness.clicks().is_empty(), "{click} must not click");
     }
+}
+
+#[tokio::test]
+async fn a_control_missing_from_a_cut_short_read_is_not_called_absent() {
+    let harness = Harness::reading(true, true);
+    let report = harness.act("Print").await;
+    assert_eq!(report["reason"], "unread", "{report}");
+    assert_eq!(report["error"], "app_unresponsive");
+    assert_eq!(harness.act("Save").await["clicked"], true);
 }
 
 #[tokio::test]

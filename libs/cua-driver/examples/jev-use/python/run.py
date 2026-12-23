@@ -86,7 +86,7 @@ class Driver:
         self.label = label
 
     async def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        result = await self.session.call_tool(name, {**arguments, "session": self.label})
+        result = await self.session.call_tool(name, {"intent": "run the task", **arguments, "session": self.label})
         structured = getattr(result, "structuredContent", None)
         data = structured if isinstance(structured, dict) else {}
         # All refusal envelopes must preserve the same recovery metadata.

@@ -91,6 +91,24 @@ fn commands_distinguish_ids_stop_and_cancel_without_a_backlog() {
 }
 
 #[test]
+fn a_stop_is_a_stop_with_or_without_an_intent() {
+    for stop in [
+        json!({"stop":true}),
+        json!({"stop":true,"intent":"wrong app"}),
+    ] {
+        assert!(only_stops(&stop), "{stop}");
+    }
+    for other in [
+        json!({}),
+        json!({"stop":false}),
+        json!({"stop":true,"view":1}),
+        json!([]),
+    ] {
+        assert!(!only_stops(&other), "{other}");
+    }
+}
+
+#[test]
 fn one_sequence_for_replies_and_pushes() {
     let mut encoder = Sequence::default();
     let mut decoder = Sequence::default();

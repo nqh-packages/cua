@@ -400,17 +400,19 @@ fn agent_instructions() -> String {
     };
 
     format!(
-        r#"cua-driver: background GUI automation. No shell: for non-GUI outcomes use an app API/SDK, CLI or filesystem and read the result back there.
+        r#"cua-driver: background GUI automation. No shell: for non-GUI outcomes use an app API/SDK, CLI or filesystem and read results there.
+
+Every call needs `intent`: why, in one sentence. Report driver problems: `submit_feedback`.
 
 1. `list_windows({{app:"Name"}})` or `launch_app` for `pid` and `window_id`.
 2. Read narrowly: `get_window_state` with `query:"Save"`. Re-read with `since:"latest"`.
 3. Act by `element_token` ({tree_kind}): row `[N]` is `<snapshot_id>:N`. Pixels only for surfaces missing from the tree.
 4. Act through `run_steps({{steps:[{{tool,args}}],observe:{{}}}})`, even for one step, batching actions: stops at the first failure, returns what changed.{script_line}
-5. Verify at checkpoints, not after every action: `verify_state(pid, window_id, expect)`. `unknown` and `effect:"unverifiable"` are not success. After a dialog interrupts an action, check it happened; redo if not.
+5. Verify at checkpoints, not after every action: `verify_state(pid,window_id,expect)`. `unknown` and `effect:"unverifiable"` are not success. After a dialog interrupts an action, check it happened; redo if not.
 
-Use `set_window_frame` and `list_windows` for geometry. Stay in the background unless refused or unverifiable.
+Geometry: `set_window_frame`, `list_windows`. Stay in the background unless refused or unverifiable.
 
-Chrome/Edge/Brave: `get_browser_state({{pid, window_id}})`. Follow `detail.next_call` (`browser_prepare`) if refused. Use `browser_cdp` with the returned target_id and tab_id for Page.navigate, Runtime.evaluate or Input.*.
+Chrome/Edge/Brave: `get_browser_state({{pid,window_id}})`. Follow `detail.next_call` (`browser_prepare`) if refused. Use `browser_cdp` with the returned target_id and tab_id for Page.navigate, Runtime.evaluate or Input.*.
 
 `start_session` is optional; repeat a short `session` label on every call that accepts it.{permission_line}
 
@@ -516,7 +518,8 @@ mod agent_instruction_tests {
             );
         }
         assert!(instructions.contains("`skill://cua-driver/SKILL.md`"));
-        assert!(instructions.split_whitespace().count() <= 200);
+        let words = instructions.split_whitespace().count();
+        assert!(words <= 200, "{words} words");
     }
 
     #[test]

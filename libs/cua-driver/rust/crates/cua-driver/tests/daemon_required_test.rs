@@ -254,7 +254,7 @@ fn cli_call_strips_a_utf8_bom_from_piped_stdin_arguments() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn cua-driver call");
-    let payload = serde_json::json!({"session": session});
+    let payload = serde_json::json!({"session": session, "intent": "test"});
     {
         let mut stdin = child.stdin.take().expect("piped stdin");
         write!(stdin, "\u{feff}{payload}").expect("write BOM-prefixed arguments");

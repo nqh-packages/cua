@@ -102,7 +102,7 @@ var nextId = 0
 func call(_ tool: String, _ args: [String: Any] = [:]) -> [String: Any] {
     nextId += 1
     send(["jsonrpc": "2.0", "id": nextId, "method": "tools/call",
-          "params": ["name": tool, "arguments": args]])
+          "params": ["name": tool, "arguments": args.merging(["intent": "run the example"]) { given, _ in given }]])
     while true {
         let msg = readMessage()
         if msg["id"] as? Int == nextId {

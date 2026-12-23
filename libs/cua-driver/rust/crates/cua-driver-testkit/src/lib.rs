@@ -61,7 +61,7 @@ mod windows_setup;
 
 pub use browser_fixture::BrowserFixtureServer;
 pub use cli::CliDriver;
-pub use driver::{BehaviorRecording, Driver};
+pub use driver::{with_intent, BehaviorRecording, Driver};
 pub use host_state::{IsolatedStateRoot, SHARE_HOST_STATE};
 pub use journal::FixtureJournal;
 pub use mcp::McpDriver;

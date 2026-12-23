@@ -178,6 +178,7 @@ The public `page` tool is read-only and contains two operations:
 | `get_config`               | `config.inspect`                                      |
 | `set_config`               | `config.update`                                       |
 | `check_for_update`         | `update.inspect`                                      |
+| `submit_feedback`          | `feedback.submit`                                     |
 
 ## Complete public tool-name union
 

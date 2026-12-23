@@ -99,6 +99,7 @@ def check(binary):
         xid = int(window.stdout.readline())
         time.sleep(0.5)
         args = dict(
+            intent="compare screenshots",
             window_id=xid,
             pid=window.pid,
             include_screenshot=True,

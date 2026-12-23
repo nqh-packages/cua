@@ -22,6 +22,15 @@ pub trait BehaviorRecording {
     fn start_behavior_recording(&mut self);
 }
 
+/// Every tool call must say why it is made; a scenario that does not care
+/// gets a stand-in.
+pub fn with_intent(mut args: Value) -> Value {
+    if let Some(map) = args.as_object_mut() {
+        map.entry("intent").or_insert_with(|| "test".into());
+    }
+    args
+}
+
 /// Harness scenarios read both `elements` and `tree_markdown` from
 /// `get_window_state`. The tool's model-facing default is now one compact
 /// markdown tree, so request the full response unless the scenario chose a

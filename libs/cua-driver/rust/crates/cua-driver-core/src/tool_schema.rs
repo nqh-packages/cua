@@ -287,6 +287,8 @@ pub fn shared_schema_violations(tool_name: &str, input_schema: &Value) -> Vec<St
             .map(|a| {
                 a.iter()
                     .filter_map(|v| v.as_str().map(str::to_owned))
+                    // Every listed tool requires it; see `crate::intent`.
+                    .filter(|name| name != crate::intent::INTENT_ARG)
                     .collect()
             })
             .unwrap_or_default();

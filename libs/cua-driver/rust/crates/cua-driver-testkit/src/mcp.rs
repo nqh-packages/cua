@@ -595,7 +595,7 @@ impl McpDriver {
         self.next_id += 1;
         let recording = matches!(self.behavior_video, BehaviorVideo::Recording(_));
         let timeout = call_timeout(recording, tool, cfg!(target_os = "macos"));
-        let args = crate::driver::with_full_window_state(tool, args);
+        let args = crate::driver::with_intent(crate::driver::with_full_window_state(tool, args));
         let request = serde_json::json!({
             "jsonrpc": "2.0", "id": id, "method": "tools/call",
             "params": { "name": tool, "arguments": args }

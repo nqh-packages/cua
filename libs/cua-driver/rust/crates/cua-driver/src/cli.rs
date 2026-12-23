@@ -787,7 +787,7 @@ pub fn parse_command() -> Command {
         println!("                                      Revocation is deny-only and never needs a token.");
         println!();
         println!("feedback:");
-        println!("  If something failed or was missing: ~/.agents/skills/agent-feedback/scripts/agent-feedback submit --tool cua-driver-local --kind friction|missing-capability|bug|confusing-output|idea --goal ... --happened ... --fix ...");
+        println!("  If something failed or was missing: cua-driver call submit_feedback '{{\"intent\":\"what you were trying to do\",\"kind\":\"bug\",\"happened\":\"what went wrong\"}}'");
         println!();
         println!("mcp options:");
         println!("  Use apps and computer for desktop apps. When allowed, browser attaches");

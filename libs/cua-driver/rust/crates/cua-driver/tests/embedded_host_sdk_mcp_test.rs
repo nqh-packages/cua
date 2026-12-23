@@ -232,6 +232,7 @@ async fn embedded_host_serves_sdk_and_mcp_with_one_contract() {
             "params": {
                 "name": "start_session",
                 "arguments": {
+                    "intent": "test",
                     "session": "embedded-mcp-desktop",
                 }
             }
@@ -273,7 +274,7 @@ async fn embedded_host_serves_sdk_and_mcp_with_one_contract() {
             "method": "tools/call",
             "params": {
                 "name": "get_session",
-                "arguments": {"session": "embedded-mcp-desktop"}
+                "arguments": {"session": "embedded-mcp-desktop", "intent": "test"}
             }
         })
     )

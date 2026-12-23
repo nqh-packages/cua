@@ -428,7 +428,8 @@ impl ToolDef {
         //
         // Published SDK tools resolve capabilities from their typed Rust
         // contract. The legacy map remains only for runtime-only tools.
-        let input_schema = advertised_runtime_input_schema(&self.name, &self.input_schema);
+        let mut input_schema = advertised_runtime_input_schema(&self.name, &self.input_schema);
+        crate::intent::require(&mut input_schema);
         let caps = advertised_capabilities_for(&self.name, &input_schema);
         let risk = crate::authorization::risk_metadata_json(&self.name);
         // Tools that most often need a guide point at `get_guide`, so an agent
@@ -494,7 +495,7 @@ fn unknown_argument(def: &ToolDef, args: &Value) -> Option<String> {
             properties
                 .keys()
                 .map(String::as_str)
-                .filter(|name| *name != "session")
+                .filter(|name| !["session", crate::intent::INTENT_ARG].contains(name))
                 .collect()
         })
         .unwrap_or_default();
@@ -902,6 +903,11 @@ pub(crate) fn advertised_runtime_input_schema(tool_name: &str, schema: &Value) -
         properties
             .entry("session")
             .or_insert_with(crate::tool_schema::session_schema);
+        // Optional here, for a step inside a batch or script; the tool list
+        // makes it required.
+        properties
+            .entry(crate::intent::INTENT_ARG)
+            .or_insert_with(crate::intent::schema);
     }
     // Dispatch reads `post_action_wait` for every action that waits for the
     // post-action window-change report (see `crate::post_action_wait`).
@@ -1106,6 +1112,7 @@ pub fn default_capabilities_for(tool_name: &str) -> Vec<String> {
 
         // ── driver self-service ──────────────────────────────────────
         "check_for_update" => &["driver.update_check"],
+        "submit_feedback" => &["driver.feedback"],
         "get_guide" => &["driver.guide"],
         "probe" => &["driver.probe"],
 
@@ -2137,6 +2144,11 @@ impl ToolRegistry {
         // Before anything reads `window_id`: a decimal-string id becomes the
         // integer every reader below expects (#5617).
         let mut args = args;
+        let intent = self
+            .tools
+            .get(name)
+            .and_then(|tool| crate::intent::take(&tool.def().input_schema, &mut args));
+        let started = std::time::Instant::now();
         cua_driver_contract::window_id::normalize_window_id_args(&mut args);
         let seed = crate::recovery_hint::Seed::from_args(&args);
         let nudge_args = serde_json::json!({
@@ -2198,6 +2210,19 @@ impl ToolRegistry {
         }
         crate::recovery_hint::annotate(name, &seed, &mut result);
         crate::batch_nudge::annotate(name, session.as_deref(), in_batch, &nudge_args, &mut result);
+        if let Some(intent) = intent {
+            if let Some(detail) = result.structured_content.as_mut() {
+                crate::intent::carry(&intent, detail);
+            }
+            crate::intent::record(&crate::intent::Finished {
+                tool: name,
+                intent: &intent,
+                session: session.as_deref(),
+                ok: result.is_error != Some(true),
+                detail: result.structured_content.as_ref().unwrap_or(&Value::Null),
+                ms: started.elapsed().as_millis() as u64,
+            });
+        }
         result
     }
 
@@ -3759,6 +3784,7 @@ fn session_requiring_tool(tool_name: &str) -> bool {
         "check_permissions"
             | "health_report"
             | "get_guide"
+            | "submit_feedback"
             | "get_session"
             | "list_sessions"
             | "end_session"
@@ -7995,6 +8021,7 @@ mod capability_tests {
         // misc
         "page",
         "check_for_update",
+        "submit_feedback",
         "get_guide",
         "probe",
         // Browser binding and CDP
@@ -8085,6 +8112,7 @@ mod capability_tests {
         "browser.cdp",
         // driver self
         "driver.update_check",
+        "driver.feedback",
         "driver.guide",
         "driver.probe",
     ];

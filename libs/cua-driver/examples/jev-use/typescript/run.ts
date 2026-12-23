@@ -132,7 +132,7 @@ export class Driver {
   async call(name: string, args: Record<string, unknown>): Promise<Record<string, any>> {
     const result = await this.client.callTool({
       name,
-      arguments: { ...args, session: this.session },
+      arguments: { intent: 'run the task', ...args, session: this.session },
     });
     const data = result.structuredContent as Record<string, any> | undefined;
     // All refusal envelopes must preserve the same recovery metadata.

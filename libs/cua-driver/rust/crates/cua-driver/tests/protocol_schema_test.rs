@@ -176,7 +176,7 @@ fn assert_tools_list_schema_shape(mut d: RawDriver) {
         browser_state["annotations"]["readOnlyHint"], true,
         "get_browser_state must remain side-effect free"
     );
-    let fields = ["pid", "window_id", "refresh_target_id", "session"];
+    let fields = ["pid", "window_id", "refresh_target_id", "session", "intent"];
     assert_eq!(
         browser_state["inputSchema"]["properties"]
             .as_object()
@@ -186,7 +186,7 @@ fn assert_tools_list_schema_shape(mut d: RawDriver) {
     );
     assert_eq!(
         browser_state["inputSchema"]["required"],
-        serde_json::json!(["pid", "window_id"])
+        serde_json::json!(["pid", "window_id", "intent"])
     );
     for field in fields {
         assert!(

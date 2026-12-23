@@ -8,7 +8,7 @@
 
 #![cfg(any(unix, target_os = "windows"))]
 
-use cua_driver_testkit::spawn_in_job;
+use cua_driver_testkit::{spawn_in_job, with_intent};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -273,7 +273,10 @@ impl Client {
         if name == "get_session" {
             assert!(schema.is_some(), "session state must advertise a schema");
         }
-        let response = self.request("tools/call", json!({"name":name,"arguments":arguments}));
+        let response = self.request(
+            "tools/call",
+            json!({"name":name,"arguments":with_intent(arguments)}),
+        );
         assert_ne!(response["result"]["isError"], true, "{response}");
         assert!(response["result"]["content"].is_array(), "{response}");
         if let Some(schema) = schema {
@@ -519,7 +522,7 @@ async fn idle_reclaimed_sessions_are_recreated_through_the_daemon() {
     client.call("end_session", json!({"session": "named-idle"}));
     let named = client.request(
         "tools/call",
-        json!({"name": "get_config", "arguments": {"session": "named-idle"}}),
+        json!({"name": "get_config", "arguments": {"session": "named-idle", "intent": "test"}}),
     );
     assert_eq!(named["result"]["isError"], true, "{named}");
     let text = named["result"]["content"][0]["text"].as_str().unwrap_or("");

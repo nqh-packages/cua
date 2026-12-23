@@ -132,7 +132,7 @@ async fn commands(
                 &mut writer,
                 json!(format!("w{t}")),
                 "tools/call",
-                json!({"name":"computer","arguments":{"wait_ms":500}}),
+                json!({"name":"computer","arguments":{"wait_ms":500,"intent":"hold the turn"}}),
             )
             .await?;
             waiting = true;

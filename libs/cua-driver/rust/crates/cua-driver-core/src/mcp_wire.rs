@@ -186,6 +186,9 @@ pub fn validate_tool_call(
             format!("Unknown tool: {}", call.name),
         ));
     }
+    if let Some(refusal) = crate::intent::missing(&call.name, &call.args, inventory) {
+        return Err(Response::error(id, -32602, refusal));
+    }
     Ok(())
 }
 

@@ -102,7 +102,7 @@ async fn reject_bad_grants_before_handoff_and_mint_distinct_session_ids() {
     assert!(reply(&mut registry, 2).await["result"]["serverInfo"].is_object());
     assert_eq!(reply(&mut registry, 3).await["error"]["code"], -32601);
     let mut command = request(4, "tools/call");
-    command["params"] = json!({"name":"get_config","arguments":{}});
+    command["params"] = json!({"name":"get_config","arguments":{"intent":"test"}});
     lanes::send(&mut registry.writer, &command).await.unwrap();
     let config = reply(&mut registry, 4).await;
     assert!(
@@ -181,7 +181,7 @@ async fn a_native_client_cannot_widen_the_daemon_policy_or_manifest() {
         ] {
             let mut command = request(id, "tools/call");
             command["params"] = json!({"name":name,"arguments":{
-                "_session_id":"forged", "_transport_session_id":"forged"
+                "intent":"test", "_session_id":"forged", "_transport_session_id":"forged"
             }});
             lanes::send(&mut client.writer, &command).await.unwrap();
             let receipt = reply(&mut client, id).await;
@@ -297,7 +297,8 @@ async fn browser_batches_respect_the_daemons_filtered_inventory() {
         assert_eq!(result["error"]["code"], -32602, "{result}");
     }
     let mut command = request(7, "tools/call");
-    command["params"] = json!({"name":"apps","arguments":{"focus":true,"select":1}});
+    command["params"] =
+        json!({"name":"apps","arguments":{"focus":true,"select":1,"intent":"test"}});
     lanes::send(&mut client.writer, &command).await.unwrap();
     let result = reply(&mut client, 7).await;
     assert_eq!(result["result"]["isError"], true, "{result}");

@@ -33,6 +33,7 @@ mod driver_service_http;
 mod duplicate_copies;
 mod env_vars;
 mod extension_manager;
+mod feedback_tool;
 mod live;
 mod mcp_envelope;
 mod mcp_http;
@@ -264,7 +265,15 @@ fn run_cursor_theme_command(args: &[String]) -> ! {
 
 fn register_host_tools(registry: &mut cua_driver_core::tool::ToolRegistry) {
     check_update_tool::register_into(registry);
+    feedback_tool::register_into(registry);
     extension_manager::register_host_tools(registry);
+}
+
+/// Keep every call's intent in a log on this machine.
+fn log_intents() {
+    if let Some(path) = cua_driver_core::local_log::path("intents.jsonl") {
+        cua_driver_core::intent::log_to(path);
+    }
 }
 
 /// Construct the canonical SDK-owned runtime for the CLI or daemon host.
@@ -393,6 +402,7 @@ fn direct_driver() -> anyhow::Result<Arc<cua_driver_sdk::CuaDriver>> {
         cursor.enabled = false;
         cursor
     };
+    log_intents();
     Ok(build_driver(cursor, true)?)
 }
 
@@ -641,6 +651,7 @@ fn dispatch() -> i32 {
             // The daemon performs clicks and AX presses, so it owns the
             // agent-cursor overlay; the MCP proxy never renders.
             let cursor_cfg = cursor_overlay::CursorConfig::from_args();
+            log_intents();
             let driver = match build_driver(cursor_cfg.clone(), cua_driver_core::embedded_mode()) {
                 Ok(driver) => driver,
                 Err(error) => {
