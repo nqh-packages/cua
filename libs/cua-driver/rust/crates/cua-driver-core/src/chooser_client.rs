@@ -26,6 +26,11 @@ const IDLE_TTL: Duration = Duration::from_secs(60);
 /// The first start after an OS or model update compiles the graph.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
+/// Added per page of candidates; a page takes about 0.25 s.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(1);
+const PAGE: usize = 51;
+/// Longest wait for requests ahead of this one.
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(20);
 const MODEL_FILE: &str = "gemma-4-E2B-skyfall_coreai_4k.litertlm";
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -88,12 +93,12 @@ impl Worker {
         serde_json::from_str(&line).map_err(|error| format!("cua-chooser sent bad JSON: {error}"))
     }
 
-    async fn ask(&mut self, request: &Value) -> Result<Choice, String> {
+    async fn ask(&mut self, request: &Value, timeout: Duration) -> Result<Choice, String> {
         self.requests
             .write_all(format!("{request}\n").as_bytes())
             .await
             .map_err(|error| format!("cua-chooser is gone: {error}"))?;
-        let reply = self.reply(REPLY_TIMEOUT).await?;
+        let reply = self.reply(timeout).await?;
         if let Some(error) = reply["error"].as_str() {
             return Err(format!("cua-chooser: {error}"));
         }
@@ -108,6 +113,7 @@ pub struct ChooserClient {
     worker: Arc<Mutex<Option<Worker>>>,
     requests: Arc<AtomicU64>,
     idle_ttl: Duration,
+    queue_timeout: Duration,
 }
 
 impl ChooserClient {
@@ -123,6 +129,7 @@ impl ChooserClient {
             worker: Arc::default(),
             requests: Arc::default(),
             idle_ttl,
+            queue_timeout: QUEUE_TIMEOUT,
         }
     }
 
@@ -143,7 +150,9 @@ impl ChooserClient {
 impl Chooser for ChooserClient {
     async fn choose(&self, task: &str, candidates: &[Candidate]) -> Result<Choice, String> {
         let request = json!({ "task": task, "elements": candidates });
-        let mut slot = self.worker.lock().await;
+        let mut slot = tokio::time::timeout(self.queue_timeout, self.worker.lock())
+            .await
+            .map_err(|_| "cua-chooser is busy with other requests")?;
         // Counted while the slot is held, so an idle timer waiting for it
         // sees this request and leaves the worker alone.
         let number = self.requests.fetch_add(1, Ordering::SeqCst) + 1;
@@ -158,7 +167,12 @@ impl Chooser for ChooserClient {
                 (worker, started.elapsed().as_millis() as u64)
             }
         };
-        let choice = worker.ask(&request).await?;
+        let choice = worker
+            .ask(
+                &request,
+                REPLY_TIMEOUT + PAGE_TIMEOUT * (candidates.len() / PAGE) as u32,
+            )
+            .await?;
         *slot = Some(worker);
         drop(slot);
         self.stop_when_idle(number);
@@ -234,6 +248,20 @@ mod tests {
             tokio::time::timeout(Duration::from_millis(300), client.choose("a", &[])).await;
         assert!(cancelled.is_err());
         assert!(client.worker.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_request_behind_a_stuck_one_gives_up_and_leaves_it_alone() {
+        let mut client = client(HANGS, IDLE_TTL);
+        client.queue_timeout = Duration::from_millis(100);
+        let client = Arc::new(client);
+        let ahead = client.clone();
+        let ahead = tokio::spawn(async move { ahead.choose("a", &[]).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let error = client.choose("b", &[]).await.unwrap_err();
+        assert!(error.contains("busy"), "{error}");
+        assert!(!ahead.is_finished());
+        ahead.abort();
     }
 
     /// Answers task `n` with index `n` after 30 ms; task 0 kills it.

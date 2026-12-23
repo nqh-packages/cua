@@ -107,23 +107,24 @@ fn round(
     let mut targets: Vec<&str> = (0..listed.len()).map(id).collect();
     targets.push("none");
     let scores = scorer.score(&screen_prompt(&listed), &task_prompt(task), &targets)?;
-    let (best, p) = scores
-        .iter()
-        .copied()
-        .enumerate()
-        .fold((0, f64::NEG_INFINITY), |top, next| {
-            if next.1 > top.1 {
-                next
-            } else {
-                top
-            }
-        });
+    if scores.len() != targets.len() || scores.iter().any(|score| !score.is_finite()) {
+        return Err("the model gave no usable scores".into());
+    }
+    // `none`, the last target, keeps a tie.
+    let none = (listed.len(), scores[listed.len()]);
+    let (best, p) =
+        scores
+            .iter()
+            .copied()
+            .enumerate()
+            .fold(none, |top, next| if next.1 > top.1 { next } else { top });
     Ok((candidates.get(best).copied(), p))
 }
 
 /// Read a screen in rounds of [`PER_ROUND`]; the winners of a large screen
 /// meet in one more round. Returns the pick, its probability and the list to
-/// read it from again: the page it was on with the other pages' winners.
+/// read it from again: the page it was on with the other pages' winners, in
+/// an order that moves the pick.
 fn read(
     scorer: &mut dyn Scorer,
     elements: &[Element],
@@ -160,7 +161,7 @@ fn read(
                 again.extend(rivals);
                 again.truncate(PER_ROUND);
             }
-            return Ok((pick, p, again));
+            return Ok((pick, p, reordered(again, &order, pick)));
         }
         order = winners;
     }
@@ -179,6 +180,22 @@ fn shuffled(mut order: Vec<usize>) -> Vec<usize> {
     order
 }
 
+/// `again` shuffled, with `pick` at another place than it had in `first`,
+/// counted from the top and from the bottom: a model that answers by place
+/// then names another row.
+fn reordered(again: Vec<usize>, first: &[usize], pick: Option<usize>) -> Vec<usize> {
+    let mut again = shuffled(again);
+    let place = |list: &[usize]| list.iter().position(|index| Some(*index) == pick);
+    if let (Some(now), Some(before)) = (place(&again), place(first)) {
+        let length = again.len();
+        let free = (0..length)
+            .map(|step| (now + step) % length)
+            .find(|&at| at != before && length - at != first.len() - before);
+        again.swap(now, free.unwrap_or(now));
+    }
+    again
+}
+
 /// Pick the element for `task`, then read it again from a shuffled list: an
 /// answer that depends on the order of the list is not one. `None` is not
 /// read again, because it only hands the request back.
@@ -189,7 +206,7 @@ pub fn choose(scorer: &mut dyn Scorer, elements: &[Element], task: &str) -> Resu
     let mut agreed = true;
     if let Some(index) = index {
         rounds += 1;
-        let (second, p) = round(scorer, elements, &shuffled(again), task)?;
+        let (second, p) = round(scorer, elements, &again, task)?;
         // Rows with the same role and label are one choice to the model.
         agreed = second.is_some_and(|second| elements[second] == elements[index]);
         confidence = confidence.min(p);
@@ -236,15 +253,24 @@ mod tests {
         }
     }
 
-    /// Always the first row, whatever is on it.
-    struct FirstRow;
-    impl Scorer for FirstRow {
+    /// Always the row at one place, whatever is on it: from the top, or from
+    /// the bottom when negative.
+    struct ByPlace(isize);
+    impl Scorer for ByPlace {
         fn score(&mut self, _: &str, _: &str, targets: &[&str]) -> Result<Vec<f64>, String> {
-            Ok(targets
-                .iter()
-                .enumerate()
-                .map(|(i, _)| if i == 0 { 1.0 } else { 0.0 })
+            let rows = targets.len() as isize - 1;
+            let place = if self.0 < 0 { rows + self.0 } else { self.0 };
+            Ok((0..=rows)
+                .map(|i| if i == place { 1.0 } else { 0.0 })
                 .collect())
+        }
+    }
+
+    /// The same score for every target.
+    struct Flat(f64);
+    impl Scorer for Flat {
+        fn score(&mut self, _: &str, _: &str, targets: &[&str]) -> Result<Vec<f64>, String> {
+            Ok(vec![self.0; targets.len()])
         }
     }
 
@@ -283,10 +309,28 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_that_depends_on_the_order_does_not_agree() {
-        let elements: Vec<Element> = (0..9)
-            .map(|i| element("AXButton", &format!("Row {i}")))
-            .collect();
-        assert!(!choose(&mut FirstRow, &elements, "Row 3").unwrap().agreed);
+    fn an_answer_by_place_never_agrees() {
+        for count in 2..=PER_ROUND * 2 + 5 {
+            let elements: Vec<Element> = (0..count)
+                .map(|i| element("AXButton", &format!("Row {i}")))
+                .collect();
+            for place in -3..PER_ROUND as isize {
+                let choice = choose(&mut ByPlace(place), &elements, "Row 3").unwrap();
+                assert!(
+                    choice.index.is_none() || !choice.agreed,
+                    "{count} rows, place {place}: {choice:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tie_is_none_and_a_broken_score_is_an_error() {
+        let elements = [element("AXButton", "Save"), element("AXButton", "Send")];
+        assert_eq!(
+            choose(&mut Flat(0.3), &elements, "Save").unwrap().index,
+            None
+        );
+        assert!(choose(&mut Flat(f64::NAN), &elements, "Save").is_err());
     }
 }

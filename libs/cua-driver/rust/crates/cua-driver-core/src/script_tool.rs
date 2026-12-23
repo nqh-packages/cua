@@ -493,7 +493,14 @@ impl<'a> Api<'a> {
                 }
             }
         }
-        if result.is_error == Some(true) {
+        // A failed `expect` after `act` clicked is an answer: thrown, it would
+        // hide the click and invite a second one.
+        let acted = tool == crate::act_tool::ACT_TOOL
+            && result
+                .structured_content
+                .as_ref()
+                .is_some_and(|report| report["clicked"] == true);
+        if result.is_error == Some(true) && !acted {
             let code = result
                 .structured_content
                 .as_ref()

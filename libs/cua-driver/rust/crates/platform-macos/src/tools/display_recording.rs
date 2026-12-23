@@ -30,7 +30,7 @@ fn def() -> &'static ToolDef {
             "type": "object",
             "required": ["action", "display_id"],
             "properties": {
-                "action": { "type": "string", "enum": ["start", "stop"] },
+                "action": { "type": "string", "enum": ["start", "stop"], "description": "Start or stop the recording." },
                 "display_id": { "type": "integer", "description": "Id from agent_display create/list." },
                 "output_path": { "type": "string", "description": "start: absolute path of the .mp4 to write." },
                 "session": cua_driver_core::tool_schema::session_schema()

@@ -351,7 +351,9 @@ fn every_native_input_tool_publishes_the_action_result() {
                 .filter_map(serde_json::Value::as_str)
                 .any(drives_native_input)
         });
-        if !native_input {
+        // It also lists menus, which the closed ActionResult cannot carry. Its
+        // invoke result states `effect: "unverifiable"` itself.
+        if !native_input || name == "invoke_menu_extra" {
             continue;
         }
         checked += 1;

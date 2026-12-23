@@ -82,6 +82,18 @@ impl Tool for Fake {
                     row(7, "AXButton", "Settle", json!({})),
                     row(8, "AXButton", "Settle", json!({})),
                     row(9, "AXButton", "_NS:12", json!({})),
+                    row(10, "AXRow", "", json!({"actions": []})),
+                    row(11, "AXCell", "", json!({"actions": [], "parent_index": 10})),
+                    row(12, "AXRow", "", json!({"actions": []})),
+                    row(13, "AXCheckBox", "Done", json!({"parent_index": 12, "automation_id": "Done"})),
+                    row(14, "AXTextField", "Search", json!({})),
+                    row(15, "AXButton", "search", json!({"parent_index": 14})),
+                ],
+                "observations": [
+                    {"role": "AXImage", "depth": 3, "parent_index": 11, "label": "warning"},
+                    {"role": "AXStaticText", "depth": 3, "parent_index": 11, "label": "title-id",
+                     "automation_id": "title-id", "value": "Invoice"},
+                    {"role": "AXStaticText", "depth": 3, "parent_index": 11, "label": "Yesterday"},
                 ],
             })),
             "click" => {
@@ -182,16 +194,61 @@ async fn the_model_sees_only_named_controls_a_click_can_reach() {
     harness.act("Save").await;
     let seen = harness.chooser.seen.lock().unwrap();
     let labels: Vec<&str> = seen[0].1.iter().map(|c| c.label.as_str()).collect();
-    assert_eq!(labels, ["Save", "Groceries", "Settle", "Settle"]);
+    assert_eq!(
+        labels,
+        [
+            "Save",
+            "Groceries",
+            "Settle",
+            "Settle",
+            "Invoice",
+            "Done",
+            "Search",
+            "search"
+        ]
+    );
+}
+
+#[test]
+fn a_label_that_is_only_an_id_is_not_a_name() {
+    let name = |row: Value| super::shown_name(&row);
+    let id = json!({"label": "Add", "automation_id": "Add"});
+    assert_eq!(name(id), None);
+    let shown = json!({"label": "Add", "automation_id": "Add", "description": "Add"});
+    assert_eq!(name(shown).as_deref(), Some("Add"));
+    let valued = |role: &str| {
+        name(json!({"role": role, "label": "result", "automation_id": "result", "value": "1"}))
+    };
+    assert_eq!(valued("AXStaticText").as_deref(), Some("1"));
+    assert_eq!(valued("AXCheckBox"), None);
+}
+
+#[tokio::test]
+async fn text_no_click_can_reach_names_the_nearest_control_around_it() {
+    let harness = Harness::new(true);
+    let report = harness.act("Invoice").await;
+    assert_eq!(report["control"], "AXCell \"Invoice\"", "{report}");
+    assert_eq!(harness.clicks(), ["s1:11"]);
+}
+
+#[tokio::test]
+async fn a_name_shared_across_roles_is_handed_back() {
+    let harness = Harness::new(true);
+    for click in ["Search", "the Search field"] {
+        let report = harness.act(click).await;
+        assert_eq!(report["reason"], "several", "{report}");
+        assert_eq!(report["controls"].as_array().unwrap().len(), 2);
+    }
+    assert!(harness.clicks().is_empty());
 }
 
 #[tokio::test]
 async fn hands_back_the_controls_instead_of_guessing() {
     for (agreed, click, reason, controls) in [
-        (true, "Print", "none", 4),
-        (false, "Save", "unsure", 4),
+        (true, "Print", "none", 8),
+        (false, "Save", "unsure", 8),
         (true, "Settle", "several", 2),
-        (true, "Broken", "unavailable", 4),
+        (true, "Broken", "unavailable", 8),
     ] {
         let harness = Harness::new(agreed);
         let report = harness.act(click).await;

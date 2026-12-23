@@ -58,6 +58,9 @@ impl Tool for Fake {
                     {"element_index": 2, "element_token": "s00000009:2", "role": "AXButton", "label": "Save", "depth": 1}
                 ]
             })),
+            "act" if args["expect"].is_array() => ToolResult::error("act: clicked").with_structured(
+                json!({"clicked": true, "ok": false, "code": "expect_failed"}),
+            ),
             "launch_app" => ToolResult::text("launched").with_structured(json!({"pid": 42})),
             _ if args["refuse"] == true => ToolResult::error(format!("{name} refused: stale token"))
                 .with_structured(json!({"code": "stale_element_token"})),
@@ -220,6 +223,24 @@ async fn a_refusal_in_a_script_carries_the_drivers_recovery_hint() {
         ),
         "{message}"
     );
+}
+
+#[tokio::test]
+async fn a_failed_check_after_act_clicked_does_not_throw() {
+    let harness = Harness::new();
+    let result = harness
+        .run("const app = await cua.getApp('Notes');\nconst r = await app.act('Save', {expect: [{name: 'Saved'}]});\nreturn [r.clicked, r.ok, r.code];")
+        .await;
+    assert_eq!(
+        structured(&result)["value"],
+        json!([true, false, "expect_failed"]),
+        "{}",
+        text(&result)
+    );
+    let refused = harness
+        .run("const app = await cua.getApp('Notes');\nawait app.act('Save', {fail: true});")
+        .await;
+    assert_eq!(refused.is_error, Some(true));
 }
 
 #[tokio::test]

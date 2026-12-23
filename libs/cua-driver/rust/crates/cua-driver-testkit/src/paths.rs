@@ -38,17 +38,11 @@ pub fn driver_binary() -> PathBuf {
     } else {
         "cua-driver"
     };
-    if let Ok(test_exe) = std::env::current_exe() {
-        if let Some(profile_dir) = test_exe
-            .parent()
-            .filter(|dir| dir.file_name().is_some_and(|name| name == "deps"))
-            .and_then(std::path::Path::parent)
-        {
-            let sibling = profile_dir.join(name);
-            if sibling.exists() {
-                return sibling;
-            }
-        }
+    if let Some(built) = std::env::current_exe()
+        .ok()
+        .and_then(|test| built_with(&test, name))
+    {
+        return built;
     }
     let root = workspace_root();
     let release = root.join("target/release").join(name);
@@ -56,6 +50,18 @@ pub fn driver_binary() -> PathBuf {
         return release;
     }
     root.join("target/debug").join(name)
+}
+
+/// The `name` binary of the profile `test_exe` was built in. Cargo puts test
+/// executables in `<profile>/deps` or `<profile>/build/<crate>/<hash>/out`,
+/// where `<crate>` is a directory that can itself be called `name`.
+fn built_with(test_exe: &Path, name: &str) -> Option<PathBuf> {
+    test_exe
+        .ancestors()
+        .skip(1)
+        .take(5)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
 }
 
 /// Environment switch that turns a missing driver binary into a test failure.
@@ -109,7 +115,7 @@ pub fn harness_app(dir: &str, exe: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_driver_binary, driver_binary, harness_app, workspace_root};
+    use super::{built_with, check_driver_binary, driver_binary, harness_app, workspace_root};
     use std::path::{Path, PathBuf};
 
     fn with_env<F>(name: &str, value: &str, test: F)
@@ -139,6 +145,21 @@ mod tests {
                 PathBuf::from("/tmp/cua-test-apps/harness-electron/CuaTestHarness.Electron")
             );
         });
+    }
+
+    #[test]
+    fn a_test_starts_the_driver_of_its_own_profile() {
+        let root = std::env::temp_dir().join(format!("cua-testkit-{}", std::process::id()));
+        let profile = root.join("debug");
+        let driver = profile.join("cua-driver");
+        for tests in ["deps", "build/cua-driver/0a1b/out"] {
+            std::fs::create_dir_all(profile.join(tests)).unwrap();
+        }
+        std::fs::write(&driver, "").unwrap();
+        let found = ["deps/t", "build/cua-driver/0a1b/out/t"]
+            .map(|test| built_with(&profile.join(test), "cua-driver"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, [Some(driver.clone()), Some(driver)]);
     }
 
     #[test]

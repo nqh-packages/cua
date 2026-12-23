@@ -12,7 +12,7 @@
 //! Each request adds a line to a log on this Mac: the name asked for, the
 //! control picked and the timings. It is how wrong picks are found later.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -259,23 +259,34 @@ impl ActTool {
     }
 }
 
-/// The controls of a window a click can reach. A row or cell without a name
-/// of its own takes the first name inside it, as a person reads it.
+/// The controls of a window a click can reach. One without a name of its own
+/// takes the first text inside it, as a person reads it, unless a control
+/// nearer to that text already has it.
 fn controls(read: &Read) -> Vec<Control> {
-    let own_name = |element: &Value| {
-        locate::label_of(element)
-            // An AppKit nib id, not a name anyone sees.
-            .filter(|label| !label.starts_with("_NS:"))
-            .map(|label| {
-                let words: Vec<&str> = label.split_whitespace().collect();
-                words
-                    .join(" ")
-                    .chars()
-                    .take(LABEL_CHARS)
-                    .collect::<String>()
-            })
+    let index = |row: &Value, key: &str| row.get(key).and_then(Value::as_u64);
+    let clickable = |element: &Value| {
+        let role = element.get("role").and_then(Value::as_str);
+        role.is_some_and(|role| CLICK_ROLES.contains(&role))
+            || element
+                .get("actions")
+                .and_then(Value::as_array)
+                .is_some_and(|actions| {
+                    actions
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|action| PRESS_ACTIONS.contains(&action))
+                })
     };
-    let index = |element: &Value, key: &str| element.get(key).and_then(Value::as_u64);
+    let listed: HashSet<u64> = read
+        .elements
+        .iter()
+        .filter(|element| {
+            clickable(element)
+                && locate::has_area(element)
+                && element.get("enabled").and_then(Value::as_bool) != Some(false)
+        })
+        .filter_map(|element| index(element, "element_index"))
+        .collect();
     let parents: HashMap<u64, u64> = read
         .elements
         .iter()
@@ -284,49 +295,70 @@ fn controls(read: &Read) -> Vec<Control> {
     let mut names: HashMap<u64, String> = read
         .elements
         .iter()
-        .filter_map(|e| Some((index(e, "element_index")?, own_name(e)?)))
+        .filter_map(|e| Some((index(e, "element_index")?, shown_name(e)?)))
         .collect();
-    for element in &read.elements {
-        let (Some(mut at), Some(name)) = (index(element, "element_index"), own_name(element))
-        else {
+    // A row reads as its text; its icon only names it when there is none.
+    let (icons, texts): (Vec<&Value>, Vec<&Value>) = read
+        .observations
+        .iter()
+        .chain(read.elements.iter().filter(|element| !clickable(element)))
+        .partition(|row| row["role"] == "AXImage");
+    for text in texts.into_iter().chain(icons) {
+        let Some(name) = shown_name(text) else {
             continue;
         };
-        while let Some(&parent) = parents.get(&at) {
-            if names.contains_key(&parent) {
-                break;
-            }
-            names.insert(parent, name.clone());
-            at = parent;
+        let mut holder = index(text, "parent_index");
+        while let Some(at) = holder.filter(|at| !names.contains_key(at)) {
+            names.insert(at, name.clone());
+            holder = parents.get(&at).copied().filter(|_| !listed.contains(&at));
         }
     }
     read.elements
         .iter()
         .filter_map(|element| {
             let text = |key: &str| element.get(key).and_then(Value::as_str);
-            let role = text("role")?;
-            let presses = element
-                .get("actions")
-                .and_then(Value::as_array)
-                .is_some_and(|actions| {
-                    actions
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .any(|action| PRESS_ACTIONS.contains(&action))
-                });
-            let enabled = element.get("enabled").and_then(Value::as_bool) != Some(false);
-            if !enabled || !locate::has_area(element) || !(presses || CLICK_ROLES.contains(&role)) {
-                return None;
-            }
+            let at = index(element, "element_index").filter(|at| listed.contains(at))?;
             Some(Control {
                 candidate: Candidate {
-                    role: role.to_owned(),
-                    label: names.get(&index(element, "element_index")?)?.clone(),
+                    role: text("role")?.to_owned(),
+                    label: names.get(&at).cloned().or_else(|| id_name(element))?,
                 },
                 token: text("element_token")?.to_owned(),
                 frame: element.get("frame").cloned().unwrap_or(Value::Null),
             })
         })
         .collect()
+}
+
+/// The name a person sees on a row, not an id the app gave it. A label can
+/// equal the id and still be shown: Calculator's "Add" is both.
+fn shown_name(row: &Value) -> Option<String> {
+    let text = |key: &str| row.get(key).and_then(Value::as_str);
+    let shown = |label: &str| {
+        !label.starts_with("_NS:")
+            && (text("automation_id") != Some(label)
+                || ["title", "description", "value", "placeholder"]
+                    .iter()
+                    .any(|key| text(key) == Some(label)))
+    };
+    // Only text shows its value as words; a checkbox's is "1".
+    let words = || text("value").filter(|_| text("role") == Some("AXStaticText"));
+    locate::label_of(row)
+        .filter(|label| shown(label))
+        .or_else(words)
+        .and_then(as_name)
+}
+
+/// The id an app gave a control, for one that shows no name at all.
+fn id_name(row: &Value) -> Option<String> {
+    locate::label_of(row)
+        .filter(|label| !label.starts_with("_NS:"))
+        .and_then(as_name)
+}
+
+fn as_name(label: &str) -> Option<String> {
+    let words: Vec<&str> = label.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join(" ").chars().take(LABEL_CHARS).collect())
 }
 
 /// The one control to click, or why there is none and which to show instead.
@@ -341,10 +373,12 @@ fn settle<'c>(
     if !choice.agreed {
         return Err(("unsure", all()));
     }
-    // The model sees role and name only, so it cannot tell these apart.
+    // Told which role is meant, the model still picks the wrong one of two
+    // controls with one name in 3 of 80 requests, so the caller chooses.
+    let label = control.candidate.label.to_lowercase();
     let same: Vec<&Control> = controls
         .iter()
-        .filter(|other| other.candidate == control.candidate)
+        .filter(|other| other.candidate.label.to_lowercase() == label)
         .collect();
     if same.len() > 1 {
         return Err(("several", same));
@@ -421,7 +455,10 @@ fn hand_back<'c>(
         "none" => format!("no control here fits \"{wanted}\""),
         "unsure" => format!("not sure which control \"{wanted}\" is"),
         "several" => format!("several controls are named like \"{wanted}\""),
-        _ => "the local model did not answer".to_owned(),
+        _ => format!(
+            "the local model did not answer ({})",
+            report["error"].as_str().unwrap_or("no reason given")
+        ),
     };
     let rows: Vec<String> = controls
         .into_iter()
@@ -436,7 +473,15 @@ fn hand_back<'c>(
         })
         .collect();
     let shown = &rows[..rows.len().min(DEFAULT_MAX_ELEMENTS)];
-    let message = format!("nothing was clicked: {why}. Click one of `controls` by element_token");
+    let mut message =
+        format!("nothing was clicked: {why}. Click one of `controls` by element_token");
+    if shown.len() < rows.len() {
+        message += &format!(
+            " ({} of {} listed; get_window_state with `query` finds the rest)",
+            shown.len(),
+            rows.len()
+        );
+    }
     report["reason"] = json!(reason);
     report["message"] = json!(message);
     report["controls"] = json!(shown);

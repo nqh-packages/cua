@@ -387,6 +387,8 @@ impl Window {
 pub(crate) struct Read {
     pub window: Window,
     pub elements: Vec<Value>,
+    /// Display-only rows: text no action can target.
+    pub observations: Vec<Value>,
     pub markdown: String,
 }
 
@@ -733,12 +735,13 @@ impl<'a> Locator<'a> {
             )
             .await
             .map_err(|error| Miss::new("read_failed", error).in_window(window))?;
-        // Full trees can contain thousands of rows. Move the two fields
-        // the locator consumes instead of cloning the entire projection.
-        let elements = match state.get_mut("elements").map(Value::take) {
+        // Full trees can contain thousands of rows. Move the fields the
+        // locator consumes instead of cloning the entire projection.
+        let mut rows = |key: &str| match state.get_mut(key).map(Value::take) {
             Some(Value::Array(rows)) => rows,
             _ => Vec::new(),
         };
+        let (elements, observations) = (rows("elements"), rows("observations"));
         let markdown = match state.get_mut("tree_markdown").map(Value::take) {
             Some(Value::String(text)) => text,
             _ => String::new(),
@@ -746,6 +749,7 @@ impl<'a> Locator<'a> {
         Ok(Read {
             window: window.clone(),
             elements,
+            observations,
             markdown,
         })
     }
@@ -1674,6 +1678,7 @@ mod tests {
                 on_screen: true,
             },
             elements,
+            observations: Vec::new(),
             markdown: markdown.to_owned(),
         }
     }
