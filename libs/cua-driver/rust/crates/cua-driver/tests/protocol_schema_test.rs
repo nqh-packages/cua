@@ -240,6 +240,9 @@ fn assert_tools_list_schema_shape(mut d: RawDriver) {
         "browser_prepare",
         // The batch's default for its steps' own delivery_mode.
         "run_steps",
+        // Passed on to the click it makes.
+        #[cfg(target_os = "macos")]
+        "act",
         // macOS desktop move_cursor refuses over a background app unless
         // foreground is requested.
         #[cfg(target_os = "macos")]

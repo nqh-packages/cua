@@ -1085,6 +1085,7 @@ pub fn default_capabilities_for(tool_name: &str) -> Vec<String> {
         "get_recording_state" => &["recording.state"],
         "run_steps" => &["input.batch"],
         "run_script" => &["input.script"],
+        "act" => &["input.act"],
         "install_extension" => &["extension.install"],
 
         // ── cross-platform page ──────────────────────────────────────
@@ -1801,6 +1802,20 @@ impl ToolRegistry {
         tracing::debug!("run_script not offered: built without the `script` engine feature");
     }
 
+    /// Register `act`, which picks its control with `chooser` and re-enters
+    /// this registry for the read and the action.
+    pub fn register_act_tool(
+        &mut self,
+        chooser: Arc<dyn crate::chooser_client::Chooser>,
+        log: Option<std::path::PathBuf>,
+    ) {
+        self.register(Box::new(crate::act_tool::ActTool::new(
+            self.registry_slot.clone(),
+            chooser,
+            log,
+        )));
+    }
+
     /// Register the `run_script` tool, which, like
     /// `run_steps`, re-enters this registry for every driver call.
     #[cfg(feature = "script")]
@@ -2141,14 +2156,15 @@ impl ToolRegistry {
             }
             result
         });
-        let mut result =
-            if is_physical_desktop_action(name) || matches!(name, "run_steps" | "run_script") {
-                crate::desktop_state::request(invoke)
-                    .await
-                    .unwrap_or_else(|error| ToolResult::error(error.to_string()))
-            } else {
-                invoke.await
-            };
+        let mut result = if is_physical_desktop_action(name)
+            || matches!(name, "run_steps" | "run_script" | "act")
+        {
+            crate::desktop_state::request(invoke)
+                .await
+                .unwrap_or_else(|error| ToolResult::error(error.to_string()))
+        } else {
+            invoke.await
+        };
         // Fast path `on` (CUA-3102): a direct action returns the window's
         // delta in the same result, so the agent needs no separate re-read.
         if let Some((pid, window_id)) = delta_target.filter(|_| result.is_error != Some(true)) {
@@ -2667,6 +2683,7 @@ impl ToolRegistry {
                     | "get_recording_state"
                     | "run_steps"
                     | "run_script"
+                    | "act"
                     | "start_session"
                     | "end_session"
             );

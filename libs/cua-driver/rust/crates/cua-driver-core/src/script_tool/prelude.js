@@ -118,6 +118,10 @@
         ...options,
       });
     }
+    /** Click the control named in words, found by the local model. */
+    async act(control, options = {}) {
+      return call("act", { ...this.where(), click: String(control), ...options });
+    }
     async click(on, options = {}) {
       return call("click", { ...this.where(), ...target(this, on), ...options });
     }

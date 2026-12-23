@@ -1759,6 +1759,11 @@ pub fn register_all(
     // Recording and session lifecycle tools are platform-independent.
     registry.register_recording_tools();
     registry.register_session_tools();
+    // The model runs on the Apple Neural Engine.
+    registry.register_act_tool(
+        Arc::new(cua_driver_core::chooser_client::ChooserClient::installed()),
+        cua_driver_core::chooser_client::act_dir().map(|dir| dir.join("picks.jsonl")),
+    );
 }
 
 #[cfg(test)]

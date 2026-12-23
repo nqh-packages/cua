@@ -470,6 +470,7 @@ pub fn classify_cursor_semantics(name: &str, args: &Value) -> Option<CursorSeman
         | "browser_get_tabs" => CursorAction::Observe,
 
         "click"
+        | "act"
         | "double_click"
         | "right_click"
         | "browser_click"

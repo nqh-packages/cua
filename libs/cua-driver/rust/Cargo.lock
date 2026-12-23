@@ -1088,6 +1088,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cua-chooser"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cua-cursor-motion"
 version = "0.83.0"
 dependencies = [

@@ -68,6 +68,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_millis(1_500);
 
 /// Driver tools a script may call, besides the batchable actions.
 const READ_TOOLS: &[&str] = &[
+    "act",
     "launch_app",
     "list_apps",
     "list_windows",
@@ -166,6 +167,8 @@ impl Tool for RunScriptTool {
                 returns matching elements across windows then display-only text rows. Use \
                 waitFor({role?,name?,text?,gone?,value?,timeout_ms?}) or verify(predicate | predicates) \
                 for checks.\n\
+                app.act(\"the Reply button\") clicks the control you name in words and returns \
+                {clicked,control,reason?}; check `clicked`. \
                 Use app.click(t), doubleClick(t), rightClick(t), typeText(text,t?), pressKey(key,t?), \
                 hotkey(keys), scroll(t,direction,amount?), setValue(t,value), drag([x,y],[x,y]) or \
                 zoom([x1,y1,x2,y2]). Target `t` can be {role,name,nth?} (fresh lookup, 3 s), an element \

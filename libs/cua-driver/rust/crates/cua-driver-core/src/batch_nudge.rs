@@ -63,7 +63,7 @@ fn is_batch_tool(tool: &str) -> bool {
     if tool == crate::script_tool::RUN_SCRIPT_TOOL {
         return true;
     }
-    tool == crate::batch_tools::RUN_STEPS_TOOL
+    tool == crate::batch_tools::RUN_STEPS_TOOL || tool == crate::act_tool::ACT_TOOL
 }
 
 #[derive(Clone, Copy)]

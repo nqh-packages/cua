@@ -57,6 +57,7 @@ pub fn parent_liveness_stdin_enabled() -> bool {
     embedded_mode() && std::env::var_os(PARENT_LIVENESS_STDIN_ENV).is_some_and(|value| value == "1")
 }
 
+pub mod act_tool;
 pub mod action_record;
 pub mod action_target;
 pub mod agent_cursor;
@@ -72,6 +73,7 @@ pub mod build_info;
 pub(crate) mod capture_registry;
 pub mod capture_runtime;
 pub mod cdp;
+pub mod chooser_client;
 pub mod clipboard;
 pub mod config_file;
 pub mod consent;

@@ -1516,14 +1516,14 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn label_of(element: &Value) -> Option<&str> {
+pub(crate) fn label_of(element: &Value) -> Option<&str> {
     element
         .get("label")
         .and_then(Value::as_str)
         .filter(|label| !label.trim().is_empty())
 }
 
-fn has_area(element: &Value) -> bool {
+pub(crate) fn has_area(element: &Value) -> bool {
     let Some(frame) = element.get("frame") else {
         return true;
     };

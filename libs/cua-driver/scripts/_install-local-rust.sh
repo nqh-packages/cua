@@ -241,6 +241,14 @@ elif [ "$BUILD_CONFIG" = "release" ]; then
 else
     cargo build -p cua-driver -p cursor-theme-cli
 fi
+# The worker behind `act` runs on the Apple Neural Engine.
+if [ "$OS" = Darwin ]; then
+    if [ "$BUILD_CONFIG" = "release" ]; then
+        cargo build --release -p cua-chooser
+    else
+        cargo build -p cua-chooser
+    fi
+fi
 
 BUILT_BINARY="$BUILD_TARGET_DIR/$BUILD_CONFIG/cua-driver"
 BUILT_THEME_BINARY="$BUILD_TARGET_DIR/$BUILD_CONFIG/cua-cursor-theme"
@@ -286,6 +294,9 @@ stage_binary() {
 }
 stage_binary "$BUILT_BINARY" "$VERSIONED_DIR/cua-driver-local"
 stage_binary "$BUILT_THEME_BINARY" "$VERSIONED_DIR/cua-cursor-theme"
+if [ "$OS" = Darwin ]; then
+    stage_binary "$BUILD_TARGET_DIR/$BUILD_CONFIG/cua-chooser" "$VERSIONED_DIR/cua-chooser"
+fi
 
 # Re-sign with a fresh ad-hoc signature.
 #
@@ -304,6 +315,8 @@ if [ "$OS" = "Darwin" ]; then
             || echo "${YELLOW}warning: codesign --force --sign - failed; first run may fail with SIGKILL on macOS 26+${NORMAL}" >&2
         codesign --force --sign - "$VERSIONED_DIR/cua-cursor-theme" 2>/dev/null \
             || echo "${YELLOW}warning: cursor-theme sidecar signing failed${NORMAL}" >&2
+        codesign --force --sign - "$VERSIONED_DIR/cua-chooser" 2>/dev/null \
+            || echo "${YELLOW}warning: cua-chooser sidecar signing failed${NORMAL}" >&2
     fi
 fi
 
@@ -406,6 +419,8 @@ if [ "$OS" = "Darwin" ]; then
     cp -R "$SKELETON/Contents/." "$APP_STAGE/Contents/"
     cp "$VERSIONED_DIR/cua-driver-local" "$APP_STAGE/Contents/MacOS/cua-driver-local"
     cp "$VERSIONED_DIR/cua-cursor-theme" "$APP_STAGE/Contents/MacOS/cua-cursor-theme"
+    cp "$VERSIONED_DIR/cua-chooser" "$APP_STAGE/Contents/MacOS/cua-chooser"
+    chmod +x "$APP_STAGE/Contents/MacOS/cua-chooser"
     chmod +x "$APP_STAGE/Contents/MacOS/cua-driver-local"
     chmod +x "$APP_STAGE/Contents/MacOS/cua-cursor-theme"
     rm -f "$APP_STAGE/Contents/MacOS/.gitkeep"

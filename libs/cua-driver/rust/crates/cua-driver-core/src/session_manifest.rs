@@ -1092,6 +1092,7 @@ pub fn load_manifest(path: &Path) -> Result<SessionManifest, String> {
                 "set_value",
                 "run_steps",
                 "run_script",
+                "act",
                 "mouse_button_down",
                 "mouse_button_up",
                 "mouse_drag",

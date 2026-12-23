@@ -61,6 +61,8 @@ fn all_expected_tools_registered() {
         "get_recording_state",
         "run_steps",
         "page",
+        #[cfg(target_os = "macos")]
+        "act",
     ];
     for name in expected {
         assert!(
