@@ -21,7 +21,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
 /// 99 % of driver calls on the reference Mac follow the previous one within a
-/// minute (34 274 calls, 30 days to 23 Dec 2026); a reload takes 2 s.
+/// minute (34 274 calls, 30 days to 23 Dec 2026); a reload takes 3.6 to 7.0 s.
 const IDLE_TTL: Duration = Duration::from_secs(60);
 /// The first start after an OS or model update compiles the graph.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
