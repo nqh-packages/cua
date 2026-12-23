@@ -394,6 +394,15 @@ pub(crate) struct Read {
     pub incomplete: Option<String>,
 }
 
+impl Read {
+    /// What a "not found" has to add when rows may be missing.
+    fn partly_read(&self) -> String {
+        self.incomplete.as_ref().map_or_else(String::new, |why| {
+            format!("; only part of the window could be read ({why}), so it may still be there")
+        })
+    }
+}
+
 /// An element found by description.
 #[derive(Clone, Debug)]
 pub(crate) struct Found {
@@ -439,6 +448,7 @@ impl Miss {
                 | "app_not_found"
                 | "window_not_found"
                 | "still_present"
+                | "unread"
                 | "unexpected_state"
         )
     }
@@ -701,6 +711,23 @@ impl<'a> Locator<'a> {
             .unwrap_or_default()
     }
 
+    /// Whether the window is still open on screen. A closed window is not
+    /// listed, or is listed off screen when its app keeps it for later. A
+    /// listing that fails does not say it closed.
+    async fn is_open(&self, window: &Window) -> bool {
+        let Ok(listed) = self
+            .call("list_windows", json!({ "pid": window.pid }))
+            .await
+        else {
+            return true;
+        };
+        listed["windows"].as_array().is_none_or(|windows| {
+            windows.iter().any(|row| {
+                row["window_id"].as_u64() == Some(window.window_id) && row["is_on_screen"] != false
+            })
+        })
+    }
+
     /// One fresh accessibility read. It refreshes the window's element
     /// tokens, so the tokens it returns are the ones to act with.
     pub async fn read(&self, window: &Window) -> Result<Read, Miss> {
@@ -744,13 +771,7 @@ impl<'a> Locator<'a> {
             _ => Vec::new(),
         };
         let (elements, observations) = (rows("elements"), rows("observations"));
-        let incomplete = (state["degraded"] == true || state["truncated"] == true).then(|| {
-            ["degraded_reason", "truncation_reason"]
-                .iter()
-                .find_map(|key| state[*key].as_str())
-                .unwrap_or("the read was cut short")
-                .to_owned()
-        });
+        let incomplete = incomplete(&state);
         let markdown = match state.get_mut("tree_markdown").map(Value::take) {
             Some(Value::String(text)) => text,
             _ => String::new(),
@@ -861,8 +882,13 @@ impl<'a> Locator<'a> {
             let read = match self.read(window).await {
                 Ok(read) => read,
                 // A window that closed between the lookup and the read has
-                // no elements left.
-                Err(_) if check.gone => continue,
+                // no elements left. One that is still open did not answer.
+                Err(miss) if check.gone => {
+                    if self.is_open(window).await {
+                        return Err(cannot_tell(check, window, &miss.message));
+                    }
+                    continue;
+                }
                 Err(miss) => return Err(miss),
             };
             match evaluate(check, &read) {
@@ -874,6 +900,8 @@ impl<'a> Locator<'a> {
                     })
                 }
                 Ok(_) => {}
+                Err(_) if check.gone && read.elements.is_empty() && !self.is_open(window).await => {
+                }
                 Err(miss) if check.gone => return Err(miss),
                 Err(miss) => {
                     let size = read.elements.len();
@@ -941,6 +969,24 @@ impl<'a> Locator<'a> {
             }
         }
     }
+}
+
+/// Why a read may lack rows the window has, or `None` for a full one.
+pub(crate) fn incomplete(state: &Value) -> Option<String> {
+    if state["web_content_pending"].is_string() {
+        return Some(
+            "its page has not reached accessibility yet, which can take over a minute in a \
+             browser that was just opened"
+                .to_owned(),
+        );
+    }
+    (state["degraded"] == true || state["truncated"] == true).then(|| {
+        ["degraded_reason", "truncation_reason"]
+            .iter()
+            .find_map(|key| state[*key].as_str())
+            .unwrap_or("the read was cut short")
+            .to_owned()
+    })
 }
 
 /// How long a wait pauses after its `misses`-th miss before reading again,
@@ -1132,10 +1178,11 @@ fn pick(read: &Read, spec: &ElementSpec) -> Result<Found, Miss> {
             return Err(Miss::new(
                 "not_found",
                 format!(
-                    "no {} in {}{}{}",
+                    "no {} in {}{}{}{}",
                     spec.describe(),
                     read.window.describe(),
                     near_misses(read, spec),
+                    read.partly_read(),
                     spreadsheet_cell_hint(spec)
                 ),
             ));
@@ -1191,6 +1238,20 @@ fn pick(read: &Read, spec: &ElementSpec) -> Result<Found, Miss> {
 }
 
 /// `Ok(observed)` when the check holds against this read.
+/// An element that a window did not show is not gone unless all of the window
+/// was read.
+fn cannot_tell(check: &Check, window: &Window, why: &str) -> Miss {
+    Miss::new(
+        "unread",
+        format!(
+            "cannot tell whether {} is gone from {}: the window could not be read in full ({why})",
+            check.element.describe(),
+            window.describe()
+        ),
+    )
+    .in_window(window)
+}
+
 fn evaluate(check: &Check, read: &Read) -> Result<Option<String>, Miss> {
     let element_spec = ElementSpec {
         nth: None,
@@ -1231,6 +1292,8 @@ fn evaluate(check: &Check, read: &Read) -> Result<Option<String>, Miss> {
                 ),
             )
             .in_window(window))
+        } else if let Some(why) = &read.incomplete {
+            Err(cannot_tell(check, window, why))
         } else {
             Ok(None)
         };
@@ -1239,10 +1302,11 @@ fn evaluate(check: &Check, read: &Read) -> Result<Option<String>, Miss> {
         return Err(Miss::new(
             "not_found",
             format!(
-                "no {} in {}{}",
+                "no {} in {}{}{}",
                 check.element.describe(),
                 window.describe(),
-                near_misses(read, &check.element)
+                near_misses(read, &check.element),
+                read.partly_read()
             ),
         )
         .in_window(window));

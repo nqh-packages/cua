@@ -19,6 +19,7 @@ Installed as `cua-driver-local`. Fork-only additions on top of upstream (each wi
   - `AXOpen` that ends in an AX error an app also returns after opening is reported as sent and not verified, not as failed.
   - `menu_open_would_raise` counts only windows that overlap the target, so menus open on an agent display.
 - `invoke_menu` refuses a path that stops at a menu and lists its items, on both its routes; a value outside a schema's `enum` is refused for every tool (`unlisted_value`); an unresolved window on another Space names the Window-menu route.
+- An `expect` with `gone:true` holds only after a read of the whole window (`locate::incomplete`, `cannot_tell`): a busy app that answers with part of its window, or not at all, used to pass as "gone". `act` answers `unread`, not `none`, while a browser has not built its page tree.
 - Test kit: `cua-driver-testkit/src/paths.rs` finds the driver built with the running test in Cargo's new `build/<crate>/<hash>/out` layout; upstream falls back to an old release build there.
 
 ## Feedback from agents

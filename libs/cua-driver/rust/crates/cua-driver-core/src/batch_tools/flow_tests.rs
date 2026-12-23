@@ -28,6 +28,9 @@ struct Ui {
     /// One-shot wall-clock stall on the next `get_window_state` call, simulating
     /// host preemption without advancing Tokio's paused clock.
     read_stall: Option<Duration>,
+    /// Reads left that answer with part of the window, or not at all.
+    partial_reads: u32,
+    failed_reads: u32,
     snapshot: u32,
     /// Element labels of the latest read, by element index.
     last_labels: Vec<(String, String)>,
@@ -111,9 +114,18 @@ impl Tool for Fake {
                     std::thread::sleep(stall);
                 }
                 let window_id = args["window_id"].as_u64().unwrap_or(7);
+                if ui.failed_reads > 0 {
+                    ui.failed_reads -= 1;
+                    return ToolResult::error("the app did not answer");
+                }
                 ui.snapshot += 1;
                 let snapshot = ui.snapshot;
-                let rows = ui.elements(window_id);
+                let mut rows = ui.elements(window_id);
+                let partial = ui.partial_reads > 0;
+                if partial {
+                    ui.partial_reads -= 1;
+                    rows.clear();
+                }
                 let mut markdown = String::from("- [0] AXWindow \"Demo\"\n");
                 let mut elements = Vec::new();
                 ui.last_labels.clear();
@@ -144,6 +156,8 @@ impl Tool for Fake {
                     "snapshot_id": format!("s{snapshot:08x}"),
                     "elements": elements,
                     "tree_markdown": markdown,
+                    "truncated": partial,
+                    "truncation_reason": partial.then_some("timeout"),
                 }))
             }
             "click" | "set_value" => {
@@ -497,6 +511,68 @@ async fn a_check_only_step_and_gone_on_a_closed_window() {
         .await;
     assert_ne!(result.is_error, Some(true), "{}", text(&result));
     assert!(harness.calls("click").is_empty());
+}
+
+/// An app too busy to answer shows none of its controls. That is not the
+/// control having gone.
+#[tokio::test(start_paused = true)]
+async fn gone_needs_a_read_of_the_whole_window() {
+    let next_gone = |timeout: u64| {
+        json!({"steps": [
+            {"expect": {"pid": 42, "window_id": 7, "name": "Next", "gone": true, "timeout_ms": timeout}}
+        ]})
+    };
+    type Slow = fn(&mut Ui);
+    let slow: [(&str, Slow); 2] = [
+        ("partial", |ui| ui.partial_reads = 1),
+        ("failed", |ui| ui.failed_reads = 1),
+    ];
+    for (how, slow) in slow {
+        let harness = Harness::new();
+        slow(&mut harness.ui.lock().unwrap());
+        let result = harness.run(next_gone(0)).await;
+        assert_eq!(result.is_error, Some(true), "{how}: {}", text(&result));
+        assert!(
+            text(&result).contains("cannot tell"),
+            "{how}: {}",
+            text(&result)
+        );
+
+        // It keeps looking until the app answers.
+        let harness = Harness::new();
+        {
+            let mut ui = harness.ui.lock().unwrap();
+            slow(&mut ui);
+            ui.screen = 1;
+        }
+        let result = harness.run(next_gone(2_000)).await;
+        assert_ne!(result.is_error, Some(true), "{how}: {}", text(&result));
+
+        // A window that closed has nothing left to read.
+        let harness = Harness::new();
+        slow(&mut harness.ui.lock().unwrap());
+        let closed = json!({"steps": [
+            {"expect": {"pid": 42, "window_id": 8, "name": "Keep", "gone": true, "timeout_ms": 0}}
+        ]});
+        let result = harness.run(closed).await;
+        assert_ne!(result.is_error, Some(true), "{how}: {}", text(&result));
+    }
+}
+
+#[tokio::test]
+async fn an_element_missing_from_a_partial_read_is_not_called_absent() {
+    let harness = Harness::new();
+    harness.ui.lock().unwrap().partial_reads = 1;
+    let result = harness
+        .run(json!({"steps": [
+            {"click": {"pid": 42, "window_id": 7, "name": "Next"}, "timeout_ms": 0}
+        ]}))
+        .await;
+    assert!(
+        text(&result).contains("only part of the window could be read (timeout)"),
+        "{}",
+        text(&result)
+    );
 }
 
 #[tokio::test]

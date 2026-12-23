@@ -279,6 +279,20 @@ async fn a_control_missing_from_a_cut_short_read_is_not_called_absent() {
     assert_eq!(harness.act("Save").await["clicked"], true);
 }
 
+/// A browser builds its page for accessibility late: until then a window reads
+/// as toolbar only, with nothing cut short.
+#[test]
+fn a_page_that_is_not_built_yet_makes_the_read_incomplete() {
+    let why = |state: Value| crate::batch_tools::locate::incomplete(&state);
+    assert_eq!(why(json!({"elements_complete": false})), None);
+    let pending = why(json!({"web_content_pending": "a long note"})).unwrap();
+    assert!(pending.contains("page"), "{pending}");
+    assert_eq!(
+        why(json!({"truncated": true, "truncation_reason": "timeout"})).as_deref(),
+        Some("timeout")
+    );
+}
+
 #[tokio::test]
 async fn a_failed_check_still_says_the_click_happened() {
     let harness = Harness::new(true);
