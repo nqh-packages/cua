@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use core_foundation::base::{CFRelease, CFTypeRef};
 
 use super::bindings::{
-    copy_element_attr, copy_string_attr, element_at_screen_position, element_screen_rect,
-    kAXErrorSuccess, perform_action, set_number_attr, AXUIElementRef,
+    copy_element_attr, copy_number_attr, copy_string_attr, element_at_screen_position,
+    element_screen_rect, kAXErrorSuccess, perform_action, set_number_attr, AXUIElementRef,
 };
 use super::reveal_scroll::intersect;
 use crate::fast_path_guard::is_self_or_ancestor;
@@ -60,29 +60,22 @@ fn clipped_center(element: Rect, clips: &[Rect]) -> Option<(f64, f64)> {
         .map(center)
 }
 
-/// Scroll bar position (0 to 1) that puts the middle of `element` in the
-/// middle of `view`, for content laid out from `content`. Each is a start and
-/// a length along one axis. `None` when the content fits its view.
-fn bar_position(content: (f64, f64), view: (f64, f64), element: (f64, f64)) -> Option<f64> {
-    let travel = content.1 - view.1;
-    (travel > 1.0).then(|| {
-        let middle = element.0 + element.1 / 2.0 - content.0;
-        ((middle - view.1 / 2.0) / travel).clamp(0.0, 1.0)
-    })
+/// Scroll bar value (0 to 1) that brings an element's middle to `target`,
+/// from where the middle was at two values: `(value, middle)`. Measuring the
+/// movement needs no content size, which AppKit does not report. `None` when
+/// the element did not move.
+fn bar_value(first: (f64, f64), second: (f64, f64), target: f64) -> Option<f64> {
+    let per_unit = (second.1 - first.1) / (second.0 - first.0);
+    (per_unit.is_finite() && per_unit.abs() > 1.0)
+        .then(|| (first.0 + (target - first.1) / per_unit).clamp(0.0, 1.0))
 }
 
-/// A scroll area above the element, with its child the element is inside.
-struct ScrollArea {
-    area: AXUIElementRef,
-    content: Option<Rect>,
-}
-
-struct ScrollAreas(Vec<ScrollArea>);
+struct ScrollAreas(Vec<AXUIElementRef>);
 
 impl Drop for ScrollAreas {
     fn drop(&mut self) {
-        for entry in &self.0 {
-            unsafe { CFRelease(entry.area as CFTypeRef) };
+        for area in &self.0 {
+            unsafe { CFRelease(*area as CFTypeRef) };
         }
     }
 }
@@ -90,25 +83,19 @@ impl Drop for ScrollAreas {
 /// Scroll areas around `element`, nearest first.
 unsafe fn scroll_areas(element: AXUIElementRef) -> ScrollAreas {
     let mut areas = ScrollAreas(Vec::new());
-    let mut child_rect = element_screen_rect(element);
     let mut current = copy_element_attr(element, "AXParent");
     for _ in 0..MAX_ASCENT {
         let Some(parent) = current else { break };
         let role = copy_string_attr(parent, "AXRole").unwrap_or_default();
         current = copy_element_attr(parent, "AXParent");
-        let rect = element_screen_rect(parent);
         if role == "AXScrollArea" {
-            areas.0.push(ScrollArea {
-                area: parent,
-                content: child_rect,
-            });
+            areas.0.push(parent);
         } else {
             CFRelease(parent as CFTypeRef);
         }
         if role == "AXWindow" {
             break;
         }
-        child_rect = rect;
     }
     if let Some(rest) = current {
         CFRelease(rest as CFTypeRef);
@@ -120,7 +107,7 @@ unsafe fn clips(areas: &ScrollAreas, window: Rect) -> Vec<Rect> {
     areas
         .0
         .iter()
-        .filter_map(|entry| element_screen_rect(entry.area))
+        .filter_map(|area| element_screen_rect(*area))
         .chain(std::iter::once(window))
         .collect()
 }
@@ -136,35 +123,47 @@ unsafe fn covered(pid: i32, element: AXUIElementRef, (x, y): (f64, f64)) -> bool
     !related
 }
 
+/// The element's middle along `axis` once it differs from `before`, or its
+/// last reading when it stays.
+unsafe fn middle_after(element: AXUIElementRef, axis: usize, before: f64) -> Option<f64> {
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        let rect = element_screen_rect(element)?;
+        let middle = rect[axis] + rect[axis + 2] / 2.0;
+        if (middle - before).abs() > 0.5 || Instant::now() >= deadline {
+            return Some(middle);
+        }
+        std::thread::sleep(SETTLE_POLL);
+    }
+}
+
 /// Move one scroll area so the element is in the middle of it.
-unsafe fn scroll_area_to(entry: &ScrollArea, element: AXUIElementRef) {
-    let (Some(view), Some(content), Some(rect)) = (
-        element_screen_rect(entry.area),
-        entry.content,
-        element_screen_rect(element),
-    ) else {
+unsafe fn scroll_area_to(area: AXUIElementRef, element: AXUIElementRef) {
+    let (Some(view), Some(rect)) = (element_screen_rect(area), element_screen_rect(element)) else {
         return;
     };
-    let point = center(rect);
-    let hidden_along = |axis: usize| {
-        let at = [point.0, point.1][axis];
-        at < view[axis] || at > view[axis] + view[axis + 2]
-    };
-    let nothing_hidden = !hidden_along(0) && !hidden_along(1);
-    for (bar, axis) in [("AXVerticalScrollBar", 1), ("AXHorizontalScrollBar", 0)] {
+    let point = [center(rect).0, center(rect).1];
+    let hidden =
+        [0, 1].map(|axis| point[axis] < view[axis] || point[axis] > view[axis] + view[axis + 2]);
+    for (name, axis) in [("AXVerticalScrollBar", 1), ("AXHorizontalScrollBar", 0)] {
         // With nothing hidden, something covers the element: move it from
         // under that.
-        if !hidden_along(axis) && !nothing_hidden {
+        if !hidden[axis] && hidden.contains(&true) {
             continue;
         }
-        let along = |r: Rect| (r[axis], r[axis + 2]);
-        let Some(position) = bar_position(along(content), along(view), along(rect)) else {
+        let Some(bar) = copy_element_attr(area, name) else {
             continue;
         };
-        if let Some(bar) = copy_element_attr(entry.area, bar) {
-            set_number_attr(bar, "AXValue", position);
-            CFRelease(bar as CFTypeRef);
+        if let Some(value) = copy_number_attr(bar, "AXValue") {
+            let trial = if value < 0.5 { 1.0 } else { 0.0 };
+            set_number_attr(bar, "AXValue", trial);
+            let target = view[axis] + view[axis + 2] / 2.0;
+            let settled = middle_after(element, axis, point[axis])
+                .and_then(|moved| bar_value((value, point[axis]), (trial, moved), target))
+                .unwrap_or(value);
+            set_number_attr(bar, "AXValue", settled);
         }
+        CFRelease(bar as CFTypeRef);
     }
 }
 
@@ -192,8 +191,8 @@ pub(crate) unsafe fn aim(pid: i32, element: AXUIElementRef, window: Rect) -> Opt
     // Web content scrolls itself; AppKit rejects the action but takes a scroll
     // bar position.
     if perform_action(element, "AXScrollToVisible") != kAXErrorSuccess {
-        for entry in &areas.0 {
-            scroll_area_to(entry, element);
+        for area in &areas.0 {
+            scroll_area_to(*area, element);
         }
     }
     let deadline = Instant::now() + SETTLE;
@@ -277,14 +276,17 @@ mod tests {
     }
 
     #[test]
-    fn the_scroll_bar_position_centers_the_element_within_its_travel() {
-        let (content, view) = ((139.0, 1_462.0), (112.0, 270.0));
-        let position = bar_position(content, view, (1_110.0, 24.0)).unwrap();
-        let shown_from = position * (1_462.0 - 270.0);
-        let middle = 1_110.0 + 12.0 - 139.0;
-        assert!((shown_from + 135.0 - middle).abs() < 0.001);
-        assert_eq!(bar_position(content, view, (139.0, 24.0)), Some(0.0));
-        assert_eq!(bar_position(content, view, (1_577.0, 24.0)), Some(1.0));
-        assert_eq!(bar_position((0.0, 200.0), view, (10.0, 24.0)), None);
+    fn the_scroll_bar_value_comes_from_how_far_the_element_moved() {
+        // A row at 1122 with the bar at 0 moves up 1192 points by the end.
+        let value = bar_value((0.0, 1_122.0), (1.0, -70.0), 247.0).unwrap();
+        assert!((1_122.0 - value * 1_192.0 - 247.0).abs() < 0.001);
+        // Read from the other end, the answer is the same.
+        let back = bar_value((1.0, -70.0), (0.0, 1_122.0), 247.0).unwrap();
+        assert!((back - value).abs() < 1e-9);
+        // The first and last rows stop at the ends of the list.
+        assert_eq!(bar_value((0.5, 0.0), (1.0, -596.0), 5_000.0), Some(0.0));
+        assert_eq!(bar_value((0.0, 1_300.0), (1.0, 108.0), 0.0), Some(1.0));
+        // A list that does not scroll it.
+        assert_eq!(bar_value((0.0, 500.0), (1.0, 500.0), 247.0), None);
     }
 }

@@ -1000,6 +1000,10 @@ impl ClickTool {
             button_str
         };
         let count = args.u64_or("count", 1) as usize;
+        if count == 0 {
+            return ToolResult::error("click.count must be at least 1.")
+                .with_structured(serde_json::json!({ "code": "invalid_arguments" }));
+        }
         let from_zoom = args.bool_or("from_zoom", false);
         let debug_image_out = args.opt_str("debug_image_out");
         let modifiers: Vec<String> = args.str_array("modifier");

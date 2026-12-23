@@ -164,8 +164,12 @@ fn window_below_another_app(
     else {
         return false;
     };
+    // The driver pins its cursor overlay above the target, over the whole
+    // display; it hides nothing of the user's.
+    let own = std::process::id() as i32;
     windows.iter().any(|w| {
         w.pid != pid
+            && w.pid != own
             && w.layer == 0
             && w.is_on_screen
             && w.bounds.width > 1.0
@@ -1199,6 +1203,9 @@ mod tests {
         assert!(!window_below_another_app(&own_and_menus, 42, 3));
         // A window that is not on screen is not judged here.
         assert!(!window_below_another_app(&covered, 42, 99));
+        // The driver's own cursor overlay is not the user's window.
+        let overlay = [win(42, 0, 3), win(std::process::id() as i32, 0, 5)];
+        assert!(!window_below_another_app(&overlay, 42, 3));
         // On another display, or beside it: raising one hides nothing.
         let mut apart = [win(42, 0, 3), win(7, 0, 5)];
         apart[0].bounds.x += apart[1].bounds.x + apart[1].bounds.width;
