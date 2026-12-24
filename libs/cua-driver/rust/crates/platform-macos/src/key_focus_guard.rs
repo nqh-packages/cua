@@ -251,23 +251,7 @@ fn revert_self_activation(target: i32, front: i32, watch: &UndoWatch) -> bool {
         return false;
     }
     let started = Instant::now();
-    // Make the user's key window frontmost and key again, the way the
-    // foreground tools front an exact window (a user-generated front request
-    // plus the make-key records). `NSRunningApplication.activate` from the
-    // daemon is only a request under cooperative activation and can be
-    // ignored, so it is the fallback.
-    let restored = skylight::key_window_of_pid(front)
-        .is_some_and(|wid| skylight::return_key_to(front, wid))
-        && skylight::front_process_pid() == Some(front);
-    if !restored {
-        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-        unsafe {
-            if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(front)
-            {
-                app.activateWithOptions(NSApplicationActivationOptions(0));
-            }
-        }
-    }
+    let restored = crate::apps::reactivate_app(front);
     REVERTED.fetch_add(1, Ordering::Relaxed);
     tracing::debug!(
         target,

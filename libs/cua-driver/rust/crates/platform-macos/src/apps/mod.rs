@@ -1074,18 +1074,24 @@ pub fn activate_pid(pid: i32) -> bool {
     reactivate_app(pid)
 }
 
-/// Put the user's app `pid` back in front after a target took it. Not a
-/// driver activation: the watcher that undoes the target's change keeps
-/// running. Best effort: macOS may refuse an activation requested by a
-/// background process.
+/// Put the user's app `pid` back in front after a target took it, and its
+/// key window back in charge of the keyboard. Not a driver activation: the
+/// watcher that undoes the target's change keeps running.
+///
+/// An activation asked for by a background process is only a request: macOS
+/// can ignore it, and grants it after about a second, while the user's typing
+/// goes to the wrong app. So it is the fallback.
 pub fn reactivate_app(pid: i32) -> bool {
+    use crate::input::skylight;
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-    unsafe {
-        match NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-            Some(app) => app.activateWithOptions(NSApplicationActivationOptions(0)),
-            None => false,
+    let returned = skylight::key_window_of_pid(pid)
+        .is_some_and(|wid| skylight::return_key_to(pid, wid))
+        && skylight::front_process_pid() == Some(pid);
+    returned
+        || unsafe {
+            NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+                .is_some_and(|app| app.activateWithOptions(NSApplicationActivationOptions(0)))
         }
-    }
 }
 
 /// Return the bundle identifier of the running process for `pid`, via

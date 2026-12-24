@@ -40,10 +40,34 @@ def until(probe, timeout, message):
 
 
 def front_app():
-    asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip().rstrip(":")
-    info = subprocess.run(["lsappinfo", "info", "-only", "pid", asn], capture_output=True, text=True).stdout
-    pid = re.search(r"=(\d+)", info)
+    asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
+    info = subprocess.run(["lsappinfo", "info", asn], capture_output=True, text=True).stdout
+    pid = re.search(r"\bpid = (\d+)", info)
     return int(pid[1]) if pid else None
+
+
+class FrontWatch(threading.Thread):
+    """How long each app was in front at a stretch, since `take` was last called.
+
+    An app can activate itself and only be sent back afterwards, so what counts is
+    whether the user could have typed into it."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.longest, self.done = {}, threading.Event()
+        self.start()
+
+    def run(self):
+        pid, since = front_app(), time.time()
+        while not self.done.wait(0.02):
+            now = front_app()
+            if now != pid:
+                pid, since = now, time.time()
+            self.longest[pid] = max(self.longest.get(pid, 0), time.time() - since)
+
+    def take(self):
+        longest, self.longest = self.longest, {}
+        return longest
 
 
 class Driver:

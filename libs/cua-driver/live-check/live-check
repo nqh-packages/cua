@@ -27,14 +27,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 import cases
-from stage import CACHE, Driver, Stage, front_app
+from stage import CACHE, Driver, FrontWatch, Stage
+
+# Seconds between two keystrokes of a fast typist (about 80 words a minute); focus lost for longer loses text.
+KEYSTROKE = 0.15
 
 
 def run_once(driver, chosen, say):
     CACHE.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="run-", dir=CACHE))
     stage = Stage(driver, folder)
-    results, daemon = [], driver.daemon()
+    results, daemon, watch = [], driver.daemon(), FrontWatch()
     try:
         for case in chosen:
             started, error = time.time(), None
@@ -54,11 +57,16 @@ def run_once(driver, chosen, say):
                 # Displays and sessions went with the driver that made them.
                 stage.close_apps()
                 stage.open_display()
-            if front_app() in stage.started:
-                error = (error + "; " if error else "") + "a test app took the user's focus"
+            fronts = watch.take()
+            stolen = max((held for pid, held in fronts.items() if pid in stage.started), default=0)
+            if stolen > KEYSTROKE:
+                error = (error + "; " if error else "") + f"a test app held the user's focus for {stolen:.2f}s"
+            if set(fronts) <= {None}:
+                error = (error + "; " if error else "") + "macOS does not say which app is in front, so focus theft would go unseen"
             results.append({"name": case["name"], "ok": error is None, "seconds": round(time.time() - started, 1), "error": error})
             say(results[-1])
     finally:
+        watch.done.set()
         stage.close()
         shutil.rmtree(folder, ignore_errors=True)
     return results

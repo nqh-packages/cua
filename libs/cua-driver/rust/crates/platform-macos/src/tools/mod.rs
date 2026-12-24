@@ -8,7 +8,7 @@ mod bring_to_front;
 mod calc_cell;
 mod capture_binding;
 mod check_permissions;
-mod click;
+pub(crate) mod click;
 mod clipboard;
 mod cursor_tools;
 pub(crate) mod desktop_pointer_guard;

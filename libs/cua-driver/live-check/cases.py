@@ -381,6 +381,11 @@ def java_click_a_button(app, driver):
     app.received(lambda: driver.ok("click", **app.target, **at), "^hit Press Me$")
 
 
+@case("act", app="java")
+def java_click_into_a_text_field(app, driver):
+    app.received(lambda: driver.ok("act", **app.target, click="Name"), "^raw press in frame JTextField", never=["^hit", "^menu"])
+
+
 @case("type_text", "press_key", app="java")
 def java_typing_is_refused_not_lost(app, driver):
     driver.refused("type_text", "Java", "foreground", **app.target, text="abc")

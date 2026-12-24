@@ -26,6 +26,8 @@ Installed as `cua-driver-local`. Fork-only additions on top of upstream (each wi
   - `act` takes turns per app, reads the window below one that exposes no controls (alerts, context menus), and reads once more when the first read was cut short. Native table rows are listed and found by the text inside them.
   - Parallel reads of one app no longer crash the driver (`focused_element_description` freed a node still in use).
   - `cua-driver call` starts the installed app when its daemon is not running, and prints the reason of a failed call to stderr.
+  - `reactivate_app` is the one way to give the user's app the front back, and does it at once through `return_key_to`; the plain activation request took a second, three times per Chromium launch.
+  - A text field that offers no action and no writable value but takes focus (Java) is listed and can be clicked.
 - `live-check/live-check`: drives native, Chromium and Java test apps with the installed driver and checks what each app logged, not what the tool replied. `cases.py` holds the cases; a tool with neither a case nor a reason in `NOT_LIVE` fails the run. `~/.agents/skills/computer-use/scripts/rebuild` keeps a build only when it passes twice in a row. A driver bug gets a case there first, then the fix.
 - Test kit: `cua-driver-testkit/src/paths.rs` finds the driver built with the running test in Cargo's new `build/<crate>/<hash>/out` layout; upstream falls back to an old release build there.
 

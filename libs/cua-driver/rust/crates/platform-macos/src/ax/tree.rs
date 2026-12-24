@@ -231,8 +231,8 @@ fn role_supports_value_addressing(role: &str) -> bool {
     )
 }
 
-fn is_addressable(actions_present: bool, value_settable: bool, role: &str) -> bool {
-    actions_present || value_settable || is_link_role(role)
+fn is_addressable(actions_present: bool, settable: bool, role: &str) -> bool {
+    actions_present || settable || is_link_role(role)
 }
 
 /// The hint an empty field shows: AXPlaceholderValue, trimmed, only while
@@ -1003,9 +1003,12 @@ unsafe fn walk_element(
     // field but unable to call set_value on it. Probe writability only for the
     // small family of value controls so arbitrary display nodes do not pay an
     // extra AX round trip.
-    let value_settable = advertised.is_empty()
+    // A Java text field offers neither, but takes focus.
+    let settable = advertised.is_empty()
         && role_supports_value_addressing(&role)
-        && is_attribute_settable(element, "AXValue");
+        && (is_attribute_settable(element, "AXValue")
+            || (crate::tools::click::is_text_entry_role(&role)
+                && is_attribute_settable(element, "AXFocused")));
     // A disabled control is still indexed and published with `enabled: false`:
     // enablement is state the caller needs to read (a form's Save button, a
     // toolbar item in a window that is not key), not a reason to hide the row.
@@ -1015,8 +1018,8 @@ unsafe fn walk_element(
     // A native table row can be selected, opened and right-clicked even when
     // the app gives it no action, and its text is all that names it.
     let selectable = role == "AXRow" && !in_web_content;
-    let is_actionable = selectable || is_addressable(!advertised.is_empty(), value_settable, &role);
-    let enabled = if !advertised.is_empty() || value_settable {
+    let is_actionable = selectable || is_addressable(!advertised.is_empty(), settable, &role);
+    let enabled = if !advertised.is_empty() || settable {
         attrs.bool(NodeAttr::Enabled)
     } else {
         None

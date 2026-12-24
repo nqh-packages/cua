@@ -64,8 +64,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use objc2_app_kit::{
-    NSApplicationActivationOptions, NSRunningApplication, NSWorkspace, NSWorkspaceApplicationKey,
-    NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::NSOperationQueue;
 use uuid::Uuid;
@@ -670,8 +669,6 @@ fn dispatch_matches(
     }
 }
 
-/// Re-activate `pid` if it's still running. Safe to call from any
-/// thread — Apple documents `activateWithOptions:` as thread-safe.
 /// Activations of a background target undone since the daemon started.
 static RESTORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -682,10 +679,7 @@ pub fn restores() -> u64 {
 
 fn restore_focus(pid: i32) -> bool {
     RESTORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    unsafe {
-        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-            .is_some_and(|app| app.activateWithOptions(NSApplicationActivationOptions(0)))
-    }
+    crate::apps::reactivate_app(pid)
 }
 
 // ── Activation records ──────────────────────────────────────────────────────
