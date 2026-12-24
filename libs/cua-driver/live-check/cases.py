@@ -337,7 +337,7 @@ def a_frozen_app_is_reported_frozen(app, driver):
     app.received(lambda: driver.ok("act", **app.target, click="Freeze"), "^hit Freeze$")
     time.sleep(0.5)
     state = driver("get_window_state", **app.target, include_screenshot=False)
-    check(state["failed"] or state.get("elements_complete") is False, f"a frozen app was read as complete: {state['text'][:300]}")
+    check("unresponsive" in state["text"], f"a frozen app was not called unresponsive: {state['text'][:300]}")
     until(lambda: "thawed" in app.lines(), 15, "the app did not thaw")
 
 
@@ -414,6 +414,15 @@ def java_click_a_title_again_runs_nothing(app, driver):
     app.received(lambda: driver.ok("click", **app.target, **title), never=["^menu"])
     app.received(lambda: driver.ok("click", **app.target, **app.spot("Name")), never=["^menu"])
     app.received(lambda: driver.ok("click", **app.target, **app.spot("Press Me")), "^hit Press Me$", never=["^menu"])
+
+
+@case("click", app="java")
+def java_an_item_of_a_closed_menu_is_not_clicked(app, driver):
+    driver.ok("click", **app.target, **app.spot("Data"))
+    item = app.element("AXMenuItem", "Import One")
+    driver.ok("click", **app.target, **app.spot("Name"))
+    # Its place on screen is now the button below, which must not get the click.
+    app.received(lambda: driver("click", element_token=item), never=["^menu", "^hit", "^raw press in"])
 
 
 @case("act", app="java")

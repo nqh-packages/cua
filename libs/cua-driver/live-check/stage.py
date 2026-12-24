@@ -17,6 +17,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CACHE = Path.home() / "Library/Caches/cua-live-check"
 SESSION = "live-check"
+# Log lines of the test apps that stand for one command run.
+COMMANDS = ("hit ", "menu ", "dialog ", "alert ", "panel ", "extra ", "table double ")
 
 
 class Failed(Exception):
@@ -61,9 +63,9 @@ class FrontWatch(threading.Thread):
         pid, since = front_app(), time.time()
         while not self.done.wait(0.02):
             now = front_app()
+            self.longest[pid] = max(self.longest.get(pid, 0), time.time() - since)
             if now != pid:
                 pid, since = now, time.time()
-            self.longest[pid] = max(self.longest.get(pid, 0), time.time() - since)
 
     def take(self):
         longest, self.longest = self.longest, {}
@@ -165,6 +167,10 @@ class App:
             until(lambda: any(re.search(want, line) for line in new()), timeout,
                   lambda: f"{self.name} never received {want!r}; it received {new()[:12]}; the driver said {str(reply.get('text'))[:420]}")
         time.sleep(0.6)
+        for want in wanted:
+            # Text and scrolling arrive in steps; a command that arrives twice ran twice.
+            twice = [line for line in new() if re.search(want, line) and line.startswith(COMMANDS)]
+            check(len(twice) < 2, f"{self.name} ran a command {len(twice)} times: {twice}")
         for bad in never:
             check(not any(re.search(bad, line) for line in new()), f"{self.name} received {bad!r}: {new()[:12]}")
         if presses is not None:

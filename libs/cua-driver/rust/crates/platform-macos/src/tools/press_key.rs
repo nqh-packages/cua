@@ -455,9 +455,6 @@ impl Tool for PressKeyTool {
         // explicit NSMenu-activation rung. Matches click/type_text/hotkey.
         let delivery_mode = super::DeliveryMode::parse(args.opt_str("delivery_mode").as_deref());
         let fg = delivery_mode.is_foreground();
-        if let Some(refusal) = super::java_key_refusal(pid, fg) {
-            return refusal;
-        }
 
         // Argument-shape errors are reported before any gating or retained
         // lookups: a malformed call must fail the same way regardless of
@@ -468,6 +465,9 @@ impl Tool for PressKeyTool {
             return ToolResult::error(
                 "Pass either element_token (ax) or x,y (px) to press_key, not both.",
             );
+        }
+        if let Some(refusal) = super::java_key_refusal(pid, fg) {
+            return refusal;
         }
 
         let pre_focus_ptr: Option<usize> = pre_focus_guard.as_ref().map(|g| g.as_ptr());

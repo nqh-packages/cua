@@ -2808,36 +2808,49 @@ fn focus_text_entry(
 /// Where to click a Java menu entry: its centre on screen, the same point in
 /// the window that shows it, and that window. Java ignores the pick action of
 /// a menu title, and a pressed item runs but leaves its menu open, so that the
-/// next click runs it again.
+/// next click runs it again. An item keeps its place after its menu closes, so
+/// one that no popup shows is refused: the click would land on the window below.
 fn java_menu_target(
     pid: i32,
     window_id: u32,
     element: AXUIElementRef,
     role: &str,
-) -> Option<((f64, f64), (f64, f64), u32)> {
+) -> anyhow::Result<Option<((f64, f64), (f64, f64), u32)>> {
     if !matches!(role, "AXMenuItem" | "AXMenuBarItem")
         || !crate::input::pointer_toolkit::is_java_awt(pid)
         || unsafe { crate::ax::exact_target::in_app_menu_bar(pid, element) }
     {
-        return None;
+        return Ok(None);
     }
-    let [x, y, width, height] =
-        unsafe { crate::ax::bindings::element_screen_rect(element) }.filter(|r| r[2] > 0.0)?;
+    let closed = || {
+        anyhow::anyhow!("nothing was clicked: the menu of this item is not open. Open it first, then click the item")
+    };
+    let [x, y, width, height] = unsafe { crate::ax::bindings::element_screen_rect(element) }
+        .filter(|r| r[2] > 0.0)
+        .ok_or_else(closed)?;
     let (x, y) = (x + width / 2.0, y + height / 2.0);
     let shows = |bounds: &crate::windows::WindowBounds| {
         (bounds.x..bounds.x + bounds.width).contains(&x)
             && (bounds.y..bounds.y + bounds.height).contains(&y)
     };
-    let popup = crate::windows::pid_on_screen_windows_any_layer(pid)
-        .into_iter()
-        .filter(|window| role == "AXMenuItem" && window.layer > 0 && shows(&window.bounds))
-        .max_by_key(|window| window.z_index)
-        .map(|window| (window.window_id, window.bounds));
-    let (owner, bounds) = match popup {
-        Some(popup) => popup,
-        None => (window_id, crate::windows::window_bounds_by_id(window_id)?),
+    let (owner, bounds) = if role == "AXMenuItem" {
+        crate::windows::pid_on_screen_windows_any_layer(pid)
+            .into_iter()
+            .filter(|window| window.layer > 0 && shows(&window.bounds))
+            .max_by_key(|window| window.z_index)
+            .map(|window| (window.window_id, window.bounds))
+            .ok_or_else(closed)?
+    } else {
+        let bounds = crate::windows::window_bounds_by_id(window_id)
+            .filter(|bounds| shows(bounds))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "nothing was clicked: window {window_id} no longer shows this menu title"
+                )
+            })?;
+        (window_id, bounds)
     };
-    shows(&bounds).then_some(((x, y), (x - bounds.x, y - bounds.y), owner))
+    Ok(Some(((x, y), (x - bounds.x, y - bounds.y), owner)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2885,7 +2898,7 @@ fn perform_ax_click(
     let ax_action = menu_button_action(ax_action, &role, &advertised);
 
     if ax_action == "AXPress" && modifiers.is_empty() && !foreground {
-        if let Some(target) = java_menu_target(pid, window_id, element, &role) {
+        if let Some(target) = java_menu_target(pid, window_id, element, &role)? {
             let (screen, local, owner) = target;
             let pressed_at = std::time::Instant::now();
             crate::input::mouse::click_at_xy_native_mouse(

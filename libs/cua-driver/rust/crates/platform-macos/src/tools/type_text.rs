@@ -239,9 +239,6 @@ impl Tool for TypeTextTool {
         ) {
             return error;
         }
-        if let Some(refusal) = super::java_key_refusal(pid, delivery_mode.is_foreground()) {
-            return refusal;
-        }
 
         // Argument-shape errors are reported before any gating or retained
         // lookups: a malformed call must fail the same way regardless of
@@ -252,6 +249,9 @@ impl Tool for TypeTextTool {
             return ToolResult::error(
                 "Pass either element_token (ax) or x,y (px) to type_text, not both.",
             );
+        }
+        if let Some(refusal) = super::java_key_refusal(pid, delivery_mode.is_foreground()) {
+            return refusal;
         }
 
         let element_guard = element_guard.zip(element_index);
