@@ -675,6 +675,14 @@ pub fn prepare_background_pixel_click(pid: i32, wid: u32) -> bool {
     // Match Swift's settle interval so AppKit updates its active/key-window
     // routing before the mouseMoved + primer + target stream arrives.
     std::thread::sleep(std::time::Duration::from_millis(50));
+    // Active is not key: AppKit spends the first press in a window that is not
+    // key on making it so, and only a view that accepts the first mouse sees it.
+    // Chromium gets its own primer, and a menu or popup closes on this press.
+    let ordinary = crate::windows::describe_window(wid).is_some_and(|window| window.layer == 0)
+        && crate::windows::menu_window_ids(pid).is_some_and(|open| open.is_empty());
+    if activated && ordinary && !needs_activation_primer(pid) {
+        crate::input::skylight::make_key_inside_app(pid as libc::pid_t, wid);
+    }
     activated
 }
 
@@ -1198,6 +1206,7 @@ fn background_drag_plan(
     to: (f64, f64),
     steps: usize,
     duration_ms: u64,
+    primer: bool,
 ) -> Vec<BackgroundDragStep> {
     use BackgroundDragEventKind::*;
     let steps = steps.max(1);
@@ -1212,8 +1221,10 @@ fn background_drag_plan(
     };
     let mut plan = Vec::with_capacity(steps + 5);
     plan.push(step(Move, from, 2, 0, 15));
-    plan.push(step(PrimerDown, off_screen, 1, 1, 1));
-    plan.push(step(PrimerUp, off_screen, 2, 1, 100));
+    if primer {
+        plan.push(step(PrimerDown, off_screen, 1, 1, 1));
+        plan.push(step(PrimerUp, off_screen, 2, 1, 100));
+    }
     // A short hold before the first drag lets drag sources (NSTableView,
     // Chromium pointer capture) arm their tracking.
     plan.push(step(Down, from, 3, 1, 30));
@@ -1326,7 +1337,7 @@ where
         (0.0, 0.0)
     };
     let mut session: Option<bool> = None;
-    for step in background_drag_plan(from, to, steps, duration_ms) {
+    for step in background_drag_plan(from, to, steps, duration_ms, needs_activation_primer(pid)) {
         if session.is_some() && step.kind == Dragged {
             continue;
         }
@@ -2873,7 +2884,7 @@ mod tests {
     #[test]
     fn background_drag_plan_is_one_gesture_from_start_to_drop() {
         use BackgroundDragEventKind::*;
-        let plan = background_drag_plan((100.0, 200.0), (300.0, 100.0), 4, 400);
+        let plan = background_drag_plan((100.0, 200.0), (300.0, 100.0), 4, 400, true);
         let kinds: Vec<_> = plan.iter().map(|step| step.kind).collect();
         assert_eq!(
             kinds,
@@ -2909,7 +2920,7 @@ mod tests {
         // A window at (170, 194): on macOS 27 a screen-point stamp at
         // (270, 294) would land at (270, 294) inside the window, not (100, 100).
         let origin = (170.0, 194.0);
-        let plan = background_drag_plan((270.0, 294.0), (370.0, 394.0), 2, 0);
+        let plan = background_drag_plan((270.0, 294.0), (370.0, 394.0), 2, 0, true);
         let stamps: Vec<_> = plan
             .iter()
             .map(|step| (step.kind, step.window_location(origin)))
@@ -2938,7 +2949,7 @@ mod tests {
 
     #[test]
     fn background_drag_plan_keeps_one_drag_for_zero_steps() {
-        let plan = background_drag_plan((0.0, 0.0), (10.0, 0.0), 0, 0);
+        let plan = background_drag_plan((0.0, 0.0), (10.0, 0.0), 0, 0, false);
         let drags: Vec<_> = plan
             .iter()
             .filter(|step| step.kind == BackgroundDragEventKind::Dragged)
@@ -2971,8 +2982,6 @@ mod tests {
             events,
             [
                 "MouseMoved",
-                "LeftMouseDown",
-                "LeftMouseUp",
                 "LeftMouseDown",
                 "LeftMouseDragged",
                 "LeftMouseDragged",
@@ -3023,7 +3032,7 @@ mod tests {
         assert!(posted
             .iter()
             .all(|posted| posted.route == PostRoute::PublicPid));
-        let gesture: Vec<_> = posted[3..]
+        let gesture: Vec<_> = posted[1..]
             .iter()
             .map(|posted| (posted.event.as_str(), posted.button))
             .collect();
@@ -3064,10 +3073,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome, BackgroundDragOutcome::DragSession { ended: true });
-        let gesture: Vec<_> = capture.posted()[3..]
+        let gesture: Vec<_> = capture.posted()[1..]
             .iter()
             .map(|posted| posted.event.clone())
-            .zip(capture.locations()[3..].iter().copied())
+            .zip(capture.locations()[1..].iter().copied())
             .collect();
         let at = |event: &str, x: f64| (event.to_owned(), (x, 0.0));
         assert_eq!(

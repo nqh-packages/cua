@@ -20,6 +20,13 @@ Installed as `cua-driver-local`. Fork-only additions on top of upstream (each wi
   - `menu_open_would_raise` counts only windows that overlap the target, so menus open on an agent display.
 - `invoke_menu` refuses a path that stops at a menu and lists its items, on both its routes; a value outside a schema's `enum` is refused for every tool (`unlisted_value`); an unresolved window on another Space names the Window-menu route.
 - An `expect` with `gone:true` holds only after a read of the whole window (`locate::incomplete`, `cannot_tell`): a busy app that answers with part of its window, or not at all, used to pass as "gone". `act` answers `unread`, not `none`, while a browser has not built its page tree.
+- Found by `live-check`:
+  - `make_key_inside_app` always makes a native window key before a background pixel click, with a press at (-1, -1); AppKit otherwise spends the first click on that. The record carries a finite point: all ones reads as not-a-number and crashed an app.
+  - `java_menu_target`: a Java menu entry is clicked with the mouse in the popup that shows it, since `AXPick` does nothing and `AXPress` leaves the menu open. Background keys to a Java app are refused (`JAVA_KEYS_REQUIRE_FOREGROUND`), because Java drops them.
+  - `act` takes turns per app, reads the window below one that exposes no controls (alerts, context menus), and reads once more when the first read was cut short. Native table rows are listed and found by the text inside them.
+  - Parallel reads of one app no longer crash the driver (`focused_element_description` freed a node still in use).
+  - `cua-driver call` starts the installed app when its daemon is not running, and prints the reason of a failed call to stderr.
+- `live-check/live-check`: drives native, Chromium and Java test apps with the installed driver and checks what each app logged, not what the tool replied. `cases.py` holds the cases; a tool with neither a case nor a reason in `NOT_LIVE` fails the run. `~/.agents/skills/computer-use/scripts/rebuild` keeps a build only when it passes twice in a row. A driver bug gets a case there first, then the fix.
 - Test kit: `cua-driver-testkit/src/paths.rs` finds the driver built with the running test in Cargo's new `build/<crate>/<hash>/out` layout; upstream falls back to an old release build there.
 
 ## Feedback from agents

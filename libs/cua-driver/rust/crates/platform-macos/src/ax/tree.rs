@@ -17,7 +17,9 @@
 use super::batch::{copy_string_attrs, NodeAttr, NodeAttributes};
 use super::bindings::*;
 use super::launch::{is_still_launching, LaunchStep, LaunchWait};
-use super::menu_reads::{children_read_for, is_native_menu_subtree_root, may_read_children};
+use super::menu_reads::{
+    children_read_for, is_native_menu_subtree_root, is_shown_context_menu, may_read_children,
+};
 pub(crate) use super::responsiveness::AX_MESSAGING_TIMEOUT_SECONDS;
 use super::window_scope::{decide_window_scope, ScopeDecision, TopLevelCandidate, WindowScope};
 use core_foundation::base::{CFEqual, CFRelease, CFRetain, CFTypeRef};
@@ -75,7 +77,9 @@ pub struct AXNode {
     pub help: Option<String>,
     pub actions: Vec<String>,
     pub custom_actions: Vec<super::actions::CustomAction>,
-    /// The raw AXUIElementRef pointer value, for caching.
+    /// The raw AXUIElementRef pointer value, for caching. It belongs to the
+    /// [`super::snapshot::AxSnapshot`] made from this walk and is dead once
+    /// that is dropped, which a concurrent read of the window can cause.
     pub element_ptr: usize,
     /// Depth in the rendered markdown tree (matches the indent level used in
     /// `tree_markdown`). Unnamed AXScrollArea/AXGroup layout wrappers collapse
@@ -907,7 +911,7 @@ unsafe fn walk_element(
         may_read_children(
             &role,
             attrs.bool(NodeAttr::Selected),
-            attrs.screen_rect().is_some(),
+            attrs.screen_rect().is_some() || (role == "AXMenu" && is_shown_context_menu(element)),
         )
     };
 
@@ -1008,7 +1012,10 @@ unsafe fn walk_element(
     // click, right_click, double_click, set_value and type_text re-read
     // AXEnabled before dispatch and refuse a disabled token target with
     // `element_disabled` (`tools::refuse_if_disabled`).
-    let is_actionable = is_addressable(!advertised.is_empty(), value_settable, &role);
+    // A native table row can be selected, opened and right-clicked even when
+    // the app gives it no action, and its text is all that names it.
+    let selectable = role == "AXRow" && !in_web_content;
+    let is_actionable = selectable || is_addressable(!advertised.is_empty(), value_settable, &role);
     let enabled = if !advertised.is_empty() || value_settable {
         attrs.bool(NodeAttr::Enabled)
     } else {

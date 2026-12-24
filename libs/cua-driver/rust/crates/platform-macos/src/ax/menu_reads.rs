@@ -20,6 +20,8 @@
 //! route to a closed menu's items.
 
 use super::batch::ChildrenRead;
+use super::bindings::*;
+use core_foundation::base::{CFRelease, CFTypeRef};
 
 /// Whether `role` enters or continues a native menu subtree whose closed
 /// children must never be read eagerly. Once any of these is encountered
@@ -69,6 +71,26 @@ pub(crate) fn may_read_children(role: &str, selected: Option<bool>, has_screen_r
         "AXMenu" => has_screen_rect,
         _ => true,
     }
+}
+
+/// Whether `menu`, an `AXMenu` without a screen rect, is a context menu that
+/// is showing. AppKit gives a context menu open in a background app a size of
+/// zero, and hangs it off the application, where a closed pop-up's menu hangs
+/// off its button.
+///
+/// # Safety
+///
+/// `menu` must be a valid `AXUIElementRef`.
+pub(crate) unsafe fn is_shown_context_menu(menu: AXUIElementRef) -> bool {
+    let Some(parent) = copy_element_attr(menu, "AXParent") else {
+        return false;
+    };
+    let on_app = copy_string_attr(parent, "AXRole").as_deref() == Some("AXApplication");
+    CFRelease(parent as CFTypeRef);
+    let mut pid = 0;
+    on_app
+        && AXUIElementGetPid(menu, &mut pid) == kAXErrorSuccess
+        && crate::windows::menu_window_ids(pid).is_some_and(|ids| !ids.is_empty())
 }
 
 #[cfg(test)]

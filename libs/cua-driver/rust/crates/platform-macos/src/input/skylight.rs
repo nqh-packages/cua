@@ -306,6 +306,25 @@ pub fn post_window_key_records(pid: pid_t, current: Option<u32>, target: u32) ->
     ok
 }
 
+/// Make `target` the key window of `pid`, which already believes it is active.
+/// Only `pid` receives anything. Accessibility does not say whether a window
+/// is key while its app is in the background, so this always posts; a window
+/// that is key already ignores it.
+pub fn make_key_inside_app(pid: pid_t, target: u32) {
+    let Some(post) = post_event_record_to_fn() else {
+        return;
+    };
+    let mut psn = [0u8; 8];
+    if !get_process_psn_for_window(target, pid, &mut psn) {
+        return;
+    }
+    for event_kind in [0x01, 0x02] {
+        let record = make_key_window_record(target, event_kind);
+        note_post_status(unsafe { post(psn.as_ptr() as *const c_void, record.as_ptr()) });
+    }
+    std::thread::sleep(std::time::Duration::from_millis(30));
+}
+
 /// The window the key records defocus first: none when it is `target`, since a
 /// Qt app that loses and regains key resets the focus to its default field.
 fn defocused(current: Option<u32>, target: u32) -> Option<u32> {
@@ -1501,7 +1520,10 @@ fn make_key_window_record(window_id: u32, event_kind: u8) -> [u8; 0xF8] {
     record[0x08] = event_kind;
     record[0x3A] = 0x10;
     record[0x3C..0x40].copy_from_slice(&window_id.to_le_bytes());
-    record[0x20..0x30].fill(0xFF);
+    // The point the app sees for this press: outside every view. All ones
+    // reads as not-a-number, which crashes an app that rounds it.
+    record[0x20..0x28].copy_from_slice(&(-1.0f64).to_le_bytes());
+    record[0x28..0x30].copy_from_slice(&(-1.0f64).to_le_bytes());
     record
 }
 
@@ -2035,7 +2057,10 @@ mod tests {
         assert_eq!(release[0x08], 0x02);
         assert_eq!(&press[0x3C..0x40], &[0x12, 0x34, 0x56, 0x78]);
         assert_eq!(press[0x3A], 0x10);
-        assert!(press[0x20..0x30].iter().all(|byte| *byte == 0xFF));
+        for axis in [0x20..0x28, 0x28..0x30] {
+            let point = f64::from_le_bytes(press[axis].try_into().unwrap());
+            assert_eq!(point, -1.0, "a finite point outside the window");
+        }
     }
 
     #[test]

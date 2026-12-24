@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>Live check web</title>
+<style>body{font:18px sans-serif}button,input{position:absolute;height:50px;width:200px}</style>
+<button id="save" style="left:40px;top:40px">Save page</button>
+<button id="play" style="left:280px;top:40px">Play sound</button>
+<input id="name" aria-label="Name" style="left:40px;top:130px">
+<p id="late" style="position:absolute;top:220px"></p>
+<script>
+let queue = Promise.resolve();
+const log = text => { queue = queue.then(() => fetch('/log', {method: 'POST', body: text})); };
+// A native context menu left open would swallow the typing of later cases.
+document.addEventListener('contextmenu', event => event.preventDefault());
+for (const kind of ['mousedown', 'click', 'dblclick', 'contextmenu'])
+  addEventListener(kind, e => log(`${kind} ${e.target.id || 'page'} at ${e.clientX},${e.clientY} trusted=${e.isTrusted} active=${navigator.userActivation.isActive}`), true);
+document.querySelector('#name').oninput = e => log(`field ${e.target.value}`);
+const spot = () => {
+  const box = document.querySelector('#play').getBoundingClientRect();
+  log(`spot play ${box.x + box.width / 2} ${box.y + box.height / 2 + outerHeight - innerHeight}`);
+};
+addEventListener('resize', spot);
+spot();
+log('ready');
+</script>

@@ -114,6 +114,7 @@ extern "C" {
     /// Private SPI: maps an AX window element to its CGWindowID.
     /// Stable since macOS 10.9.
     pub fn _AXUIElementGetWindow(element: AXUIElementRef, window_id: *mut u32) -> AXError;
+    pub fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
 
     /// Private SPI: materializes an AX element from its 20-byte remote token
     /// (pid, 0, `'coco'`, element id). Reaches windows on other Spaces, which

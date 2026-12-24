@@ -132,6 +132,11 @@ pub fn detect(_pid: i32) -> Option<PointerReadingToolkit> {
     None
 }
 
+/// Whether `pid` draws its windows with Java's AWT or Swing.
+pub(crate) fn is_java_awt(pid: i32) -> bool {
+    detect_for_click(pid).1
+}
+
 /// Keep scanning after AWT so a toolkit that requires refusal or AppKit
 /// activation takes precedence even when both libraries are loaded.
 pub(crate) fn detect_for_click(pid: i32) -> (Option<PointerReadingToolkit>, bool) {

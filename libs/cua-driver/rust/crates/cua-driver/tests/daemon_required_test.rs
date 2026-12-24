@@ -53,7 +53,7 @@ fn cli_call_does_not_execute_without_daemon() {
     assert!(
         stderr.contains(&format!(
             "Cua Driver daemon is not running on {socket}. \
-             `call` does not start it automatically.\nStart it with: {start} --socket {socket}"
+             `call` could not start it.\nStart it with: {start} --socket {socket}"
         )),
         "unexpected stderr: {stderr}"
     );

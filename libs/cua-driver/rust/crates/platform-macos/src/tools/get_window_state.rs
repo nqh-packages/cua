@@ -663,6 +663,9 @@ impl Tool for GetWindowStateTool {
             }
             _ => None,
         };
+        // Another call may replace the snapshot this one publishes, and with it
+        // the elements `tree_result` points at.
+        let own_elements = prepared_snapshot.clone();
         let snapshot_payload = prepared_snapshot.or_else(|| {
             (screenshot_resize_scale.is_some() && refreshed.is_none())
                 .then(|| crate::ax::snapshot::AxSnapshot::from_nodes(&[]))
@@ -1050,7 +1053,8 @@ impl Tool for GetWindowStateTool {
             cua_driver_core::window_state_view::mark_display_only(&mut structured);
         }
         if !observation_only {
-            let focus_probe = || focused_element_description(pid, tree_result.as_ref());
+            let focus_probe =
+                || focused_element_description(pid, tree_result.as_ref()?, own_elements.as_ref()?);
             cua_driver_core::window_state_view::apply(
                 &view,
                 &cua_driver_core::window_state_view::ViewContext {
@@ -1081,11 +1085,11 @@ impl Tool for GetWindowStateTool {
 /// no change.
 fn focused_element_description(
     pid: i32,
-    tree: Option<&crate::ax::tree::TreeWalkResult>,
+    tree: &crate::ax::tree::TreeWalkResult,
+    own_elements: &crate::ax::snapshot::AxSnapshot,
 ) -> Option<String> {
     use crate::ax::bindings::{copy_element_attr, AXUIElementCreateApplication};
     use core_foundation::base::{CFEqual, CFRelease, CFTypeRef};
-    let tree = tree?;
     unsafe {
         let app = AXUIElementCreateApplication(pid);
         if app.is_null() {
@@ -1094,11 +1098,18 @@ fn focused_element_description(
         let focused = copy_element_attr(app, "AXFocusedUIElement");
         CFRelease(app as CFTypeRef);
         let focused = focused?;
-        let found = tree.nodes.iter().find(|node| {
-            node.element_index.is_some()
-                && node.element_ptr != 0
-                && CFEqual(node.element_ptr as CFTypeRef, focused as CFTypeRef) != 0
-        });
+        let indexed = tree
+            .nodes
+            .iter()
+            .filter(|node| node.element_index.is_some());
+        let found = own_elements
+            .elements
+            .iter()
+            .zip(indexed)
+            .find(|(element, _)| {
+                **element != 0 && CFEqual(**element as CFTypeRef, focused as CFTypeRef) != 0
+            })
+            .map(|(_, node)| node);
         let described = found.map(|node| {
             let label = node
                 .title

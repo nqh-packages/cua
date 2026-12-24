@@ -120,6 +120,20 @@ impl AxSnapshot {
     }
 }
 
+impl Clone for AxSnapshot {
+    fn clone(&self) -> Self {
+        for ptr in &self.elements {
+            if *ptr != 0 {
+                unsafe { CFRetain(*ptr as AXUIElementRef as CFTypeRef) };
+            }
+        }
+        Self {
+            elements: self.elements.clone(),
+            identities: self.identities.clone(),
+        }
+    }
+}
+
 impl SnapshotPayload for AxSnapshot {
     type Element = RetainedElement;
     fn len(&self) -> usize {
@@ -195,6 +209,20 @@ mod tests {
         assert!(!element.observed_identity_is_current());
         assert!(!element.clone().observed_identity_is_current());
         assert!(!unsafe { RetainedElement::retain(0) }.observed_identity_is_current());
+    }
+
+    #[test]
+    fn a_cloned_snapshot_keeps_its_elements_when_another_read_replaces_it() {
+        let value = CFString::new("cua-driver-cloned-snapshot-element-placeholder");
+        let ptr = value.as_concrete_TypeRef() as usize;
+        let base = unsafe { CFGetRetainCount(ptr as CFTypeRef) };
+        let cache = Snapshots::new();
+        let own = payload(ptr);
+        cache.publish(1, 2, own.clone());
+        cache.publish(1, 2, AxSnapshot::from_nodes(&[]));
+        assert_eq!(unsafe { CFGetRetainCount(ptr as CFTypeRef) }, base + 1);
+        drop(own);
+        assert_eq!(unsafe { CFGetRetainCount(ptr as CFTypeRef) }, base);
     }
 
     #[test]

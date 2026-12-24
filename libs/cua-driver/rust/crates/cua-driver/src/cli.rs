@@ -2836,8 +2836,9 @@ mod call_tests {
 /// The command that starts a daemon on `socket_path` when a daemon-only
 /// command finds none (#4802).
 ///
-/// `call` never starts one itself. On macOS the daemon must run as the Cua
-/// Driver app through LaunchServices, so it uses the app's own Accessibility
+/// `call` starts only the installed app's daemon, on its default socket. On
+/// macOS the daemon must run as the Cua Driver app through LaunchServices, so
+/// it uses the app's own Accessibility
 /// and Screen Recording grants. A bare `serve` from a shell would run inside
 /// the caller's process tree and use the caller's grants instead. An embedded
 /// host runs its own daemon in its process tree, so it keeps `serve`.
@@ -2942,6 +2943,25 @@ fn legacy_call(
     response
 }
 
+/// Bring back the installed app's daemon after a restart of the Mac or a crash.
+/// Opened through LaunchServices it keeps the app's own permissions. A socket
+/// the caller named belongs to a daemon the caller runs.
+fn start_installed_daemon(socket_path: &str) -> bool {
+    if !cfg!(target_os = "macos")
+        || cua_driver_core::embedded_mode()
+        || socket_path != crate::serve::default_socket_path()
+    {
+        return false;
+    }
+    match launch_daemon_and_wait(socket_path, 15, &[]) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("{error}");
+            false
+        }
+    }
+}
+
 pub fn run_call(
     tool: &str,
     json_args: Option<serde_json::Value>,
@@ -2958,10 +2978,10 @@ pub fn run_call(
     // route directly to that path and skip the platform default. Used by
     // integration tests to drive a tempfile-socketed daemon.
     let socket_path = socket_override.unwrap_or_else(crate::serve::default_socket_path);
-    if !crate::serve::is_daemon_listening(&socket_path) {
+    if !crate::serve::is_daemon_listening(&socket_path) && !start_installed_daemon(&socket_path) {
         eprintln!(
             "Cua Driver daemon is not running on {socket_path}. \
-             `call` does not start it automatically.\n{}",
+             `call` could not start it.\n{}",
             daemon_start_hint(&socket_path)
         );
         process::exit(1);
@@ -3032,6 +3052,10 @@ pub fn run_call(
                             println!("{out}");
                         }
                         if is_error {
+                            // The JSON of a refusal often holds only a code.
+                            if !text_only {
+                                eprintln!("{}", error_text(&result));
+                            }
                             process::exit(1);
                         }
                     }
@@ -3049,6 +3073,15 @@ pub fn run_call(
             }
         }
     }
+}
+
+/// Why a call failed, in the words an MCP client reads.
+fn error_text(result: &serde_json::Value) -> String {
+    let blocks = result["content"].as_array().into_iter().flatten();
+    blocks
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What `cua-driver call` prints to stdout for one tool result.

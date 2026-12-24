@@ -455,6 +455,9 @@ impl Tool for PressKeyTool {
         // explicit NSMenu-activation rung. Matches click/type_text/hotkey.
         let delivery_mode = super::DeliveryMode::parse(args.opt_str("delivery_mode").as_deref());
         let fg = delivery_mode.is_foreground();
+        if let Some(refusal) = super::java_key_refusal(pid, fg) {
+            return refusal;
+        }
 
         // Argument-shape errors are reported before any gating or retained
         // lookups: a malformed call must fail the same way regardless of

@@ -277,9 +277,13 @@ fn apply_frame(
             } else if mutations.contains(&FrameMutation::Size)
                 && !is_attribute_settable(target, "AXSize")
             {
-                Err(format!(
-                    "window_id {window_id} does not expose a settable AXSize"
-                ))
+                Err(match logical.filter(|f| f.is_valid()).or(before) {
+                    Some(size) => format!(
+                        "window_id {window_id} has a fixed size. To move it, pass its own size: width {}, height {}",
+                        size.width, size.height
+                    ),
+                    None => format!("window_id {window_id} does not expose a settable AXSize"),
+                })
             } else {
                 let before = before.ok_or_else(|| {
                     format!(

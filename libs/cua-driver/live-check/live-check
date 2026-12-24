@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Drive real apps with the installed Cua Driver and check what those apps received.
+
+Everything runs in the background on an agent display; the user's windows, focus,
+pointer and clipboard are left alone. Exit 0: every case passed. Exit 1: at least
+one failed, or a tool has neither a case nor a reason in NOT_LIVE (cases.py).
+
+  live-check                 every case
+  live-check --repeat 2      twice in a row; a failed round is the last one
+  live-check --case menu     cases whose name contains "menu"
+  live-check --restart       also the cases that stop the driver, which ends every session on it
+  live-check --list          names only
+
+Report a problem with this tool:
+  ~/.agents/skills/agent-feedback/scripts/agent-feedback submit --tool cua-driver-local --kind bug --goal "..." --happened "..." --fix "..."
+"""
+import argparse
+import inspect
+import json
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+import cases
+from stage import CACHE, Driver, Stage, front_app
+
+
+def run_once(driver, chosen, say):
+    CACHE.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="run-", dir=CACHE))
+    stage = Stage(driver, folder)
+    results, daemon = [], driver.daemon()
+    try:
+        for case in chosen:
+            started, error = time.time(), None
+            try:
+                wants = {"driver": driver, "stage": stage}
+                if case["app"]:
+                    wants["app"] = stage.app(case["app"])
+                case["run"](**{name: wants[name] for name in inspect.signature(case["run"]).parameters})
+            except Exception as problem:
+                error = f"{type(problem).__name__}: {problem}" if type(problem).__name__ != "Failed" else str(problem)
+                # The next case gets fresh apps, not the state this one left.
+                stage.close_apps()
+            if driver.daemon() != daemon:
+                if not case["restart"]:
+                    error = (error + "; " if error else "") + "the driver crashed or was restarted"
+                daemon = driver.daemon()
+                # Displays and sessions went with the driver that made them.
+                stage.close_apps()
+                stage.open_display()
+            if front_app() in stage.started:
+                error = (error + "; " if error else "") + "a test app took the user's focus"
+            results.append({"name": case["name"], "ok": error is None, "seconds": round(time.time() - started, 1), "error": error})
+            say(results[-1])
+    finally:
+        stage.close()
+        shutil.rmtree(folder, ignore_errors=True)
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--case", default="")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--restart", action="store_true")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--driver", default=str(Path.home() / ".local/bin/cua-driver-local"))
+    args = parser.parse_args()
+    chosen = [case for case in cases.CASES if args.case in case["name"] and (args.restart or not case["restart"])]
+    if args.list or not chosen:
+        print("\n".join(case["name"] for case in cases.CASES))
+        return 0 if args.list else 2
+
+    driver = Driver(args.driver)
+    covered = {tool for case in cases.CASES for tool in case["tools"]} | {"agent_display"}
+    tools = set(cases.tool_names(driver))
+    gaps = [f"{tool} has no case and no reason in NOT_LIVE" for tool in sorted(tools - covered - set(cases.NOT_LIVE))]
+    gaps += [f"{tool} is listed but the driver has no such tool" for tool in sorted((covered | set(cases.NOT_LIVE)) - tools)]
+
+    def say(result):
+        if not args.json:
+            print(f"{'ok  ' if result['ok'] else 'FAIL'} {result['seconds']:6.1f}s  {result['name']}" + (f"\n      {result['error']}" if result["error"] else ""), flush=True)
+
+    rounds = []
+    while len(rounds) < args.repeat and all(result["ok"] for results in rounds for result in results):
+        rounds.append(run_once(driver, chosen, say))
+    failed = [result for results in rounds for result in results if not result["ok"]]
+    if args.json:
+        print(json.dumps({"rounds": rounds, "gaps": gaps}, ensure_ascii=False))
+    else:
+        for gap in gaps:
+            print("FAIL", gap)
+        print(f"{sum(map(len, rounds)) - len(failed)} passed, {len(failed)} failed, {len(gaps)} tools unaccounted for")
+    return 1 if failed or gaps else 0
+
+
+sys.exit(main())

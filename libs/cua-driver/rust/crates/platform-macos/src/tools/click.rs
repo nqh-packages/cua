@@ -1877,6 +1877,9 @@ impl ClickTool {
                     && button_str == "left"
                     && count == 1
                     && modifiers.is_empty()
+                    // With a menu open, Java names one of its items for a
+                    // point anywhere in the window.
+                    && !crate::input::pointer_toolkit::is_java_awt(pid)
             }) {
                 let focus_only = action == "focus";
                 let target = spawn_blocking(move || {
@@ -2802,6 +2805,41 @@ fn focus_text_entry(
     })
 }
 
+/// Where to click a Java menu entry: its centre on screen, the same point in
+/// the window that shows it, and that window. Java ignores the pick action of
+/// a menu title, and a pressed item runs but leaves its menu open, so that the
+/// next click runs it again.
+fn java_menu_target(
+    pid: i32,
+    window_id: u32,
+    element: AXUIElementRef,
+    role: &str,
+) -> Option<((f64, f64), (f64, f64), u32)> {
+    if !matches!(role, "AXMenuItem" | "AXMenuBarItem")
+        || !crate::input::pointer_toolkit::is_java_awt(pid)
+        || unsafe { crate::ax::exact_target::in_app_menu_bar(pid, element) }
+    {
+        return None;
+    }
+    let [x, y, width, height] =
+        unsafe { crate::ax::bindings::element_screen_rect(element) }.filter(|r| r[2] > 0.0)?;
+    let (x, y) = (x + width / 2.0, y + height / 2.0);
+    let shows = |bounds: &crate::windows::WindowBounds| {
+        (bounds.x..bounds.x + bounds.width).contains(&x)
+            && (bounds.y..bounds.y + bounds.height).contains(&y)
+    };
+    let popup = crate::windows::pid_on_screen_windows_any_layer(pid)
+        .into_iter()
+        .filter(|window| role == "AXMenuItem" && window.layer > 0 && shows(&window.bounds))
+        .max_by_key(|window| window.z_index)
+        .map(|window| (window.window_id, window.bounds));
+    let (owner, bounds) = match popup {
+        Some(popup) => popup,
+        None => (window_id, crate::windows::window_bounds_by_id(window_id)?),
+    };
+    shows(&bounds).then_some(((x, y), (x - bounds.x, y - bounds.y), owner))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn perform_ax_click(
     element: (usize, usize),
@@ -2845,6 +2883,35 @@ fn perform_ax_click(
     let role = unsafe { copy_string_attr(element, "AXRole") }.unwrap_or_default();
     let title = unsafe { copy_string_attr(element, "AXTitle") }.unwrap_or_default();
     let ax_action = menu_button_action(ax_action, &role, &advertised);
+
+    if ax_action == "AXPress" && modifiers.is_empty() && !foreground {
+        if let Some(target) = java_menu_target(pid, window_id, element, &role) {
+            let (screen, local, owner) = target;
+            let pressed_at = std::time::Instant::now();
+            crate::input::mouse::click_at_xy_native_mouse(
+                pid,
+                screen.0,
+                screen.1,
+                local.0,
+                local.1,
+                owner,
+                1,
+                &[],
+            )?;
+            return Ok(AxClickOutcome {
+                summary: format!(
+                    "✅ Posted a click at the center of [{idx}] {role} \"{title}\", a Java menu \
+                     entry. Read the window to see what it did."
+                ),
+                needs_webkit_delay: false,
+                unadvertised: false,
+                selection_verified: false,
+                selection_via_pixel: true,
+                page: None,
+                pressed_at,
+            });
+        }
+    }
 
     // A click on an AppKit collection item is frequently represented by a
     // label child or row that does not advertise AXPress. Prefer a bounded,

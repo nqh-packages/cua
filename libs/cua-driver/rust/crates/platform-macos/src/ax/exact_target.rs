@@ -121,11 +121,27 @@ fn element_ancestry(
 ) -> ElementAncestry {
     match window {
         Some(id) if id.is(requested) => ElementAncestry::ProvenDescendant,
-        Some(_) => ElementAncestry::OutsideTargetWindow,
         None if in_app_menu_bar => ElementAncestry::ProvenDescendant,
-        None if in_listed_menu => ElementAncestry::ProvenSemanticOnly,
+        _ if in_listed_menu => ElementAncestry::ProvenSemanticOnly,
+        Some(_) => ElementAncestry::OutsideTargetWindow,
         None => ElementAncestry::Unproven,
     }
+}
+
+/// Whether `element` belongs to the menu bar at the top of the screen, not to
+/// one an app draws inside its window.
+///
+/// # Safety
+///
+/// `element` must be a valid `AXUIElementRef`.
+pub(crate) unsafe fn in_app_menu_bar(pid: i32, element: AXUIElementRef) -> bool {
+    let app = AXUIElementCreateApplication(pid);
+    if app.is_null() {
+        return false;
+    }
+    let found = element_in_app_menu_bar(app, element);
+    CFRelease(app as CFTypeRef);
+    found
 }
 
 /// Whether `element` sits under the application's own `AXMenuBar`: a bounded
@@ -380,31 +396,20 @@ pub unsafe fn in_parentless_menu(element: AXUIElementRef) -> bool {
     .is_some()
 }
 
-/// [`parentless_menu`], kept only when the menu answers both `AXParent` and
-/// `AXWindow` as absent. A failed read of either is not proof the menu names
-/// no window.
-fn detached_menu<E>(
-    item: E,
-    role: impl Fn(&E) -> Option<String>,
-    parent: impl Fn(&E) -> Option<E>,
-    absent: impl Fn(&E, &str) -> bool,
-) -> Option<E> {
-    parentless_menu(item, role, parent)
-        .filter(|menu| absent(menu, "AXParent") && absent(menu, "AXWindow"))
-}
-
 fn is_absent(element: &RetainedElement, attr: &str) -> bool {
     // SAFETY: a RetainedElement holds a +1 reference on a live element.
     unsafe { attr_is_absent(element.as_ptr() as AXUIElementRef, attr) }
 }
 
-/// Whether `element` is an item of a menu that names no window (see
-/// [`detached_menu`]) and that window `window_id`'s own AX subtree lists.
-/// A Mac Catalyst pop-up's menu is reachable only downward: the window's root
-/// group lists it among its children (issue #4619). The search is breadth
-/// first and reads at most [`MAX_MENU_SEARCH_NODES`] elements; a menu not
-/// found within that budget stays unproven. The window is looked up among
-/// the same windows as the target itself (see [`copy_ax_window_union`]).
+/// Whether `element` is a menu item that window `window_id`'s own AX subtree
+/// lists. A menu drawn in a window of its own often names another window
+/// upward, or none: a Mac Catalyst pop-up's menu has no parent (issue #4619),
+/// an AppKit context menu's parent is the application, and a Java menu item
+/// names the frame even when it was read from the popup. The search is
+/// breadth first, looks inside no closed menu, and reads at most
+/// [`MAX_MENU_SEARCH_NODES`] elements; a menu not found within that budget
+/// stays unproven. The window is looked up among the same windows as the
+/// target itself (see [`copy_ax_window_union`]).
 ///
 /// # Safety
 ///
@@ -416,25 +421,22 @@ unsafe fn in_menu_listed_by_window(
     window_id: u32,
     element: AXUIElementRef,
 ) -> bool {
-    let Some(menu) = detached_menu(
-        RetainedElement::retain(element as usize),
-        role_of,
-        parent_of,
-        is_absent,
-    ) else {
+    let item = RetainedElement::retain(element as usize);
+    if role_of(&item).as_deref() != Some("AXMenuItem") {
         return false;
+    }
+    let menu = parent_of(&item).filter(|parent| role_of(parent).as_deref() == Some("AXMenu"));
+    let same = |a: &RetainedElement, b: &RetainedElement| {
+        core_foundation::base::CFEqual(a.as_ptr() as CFTypeRef, b.as_ptr() as CFTypeRef) != 0
     };
     let mut listed = false;
     for window in copy_ax_window_union(app, pid, Some(window_id)).0 {
         if !listed && ax_get_window_id(window) == Some(window_id) {
             listed = subtree_contains(
                 RetainedElement::retain(window as usize),
-                &menu,
+                &item,
                 children_of,
-                |a, b| {
-                    core_foundation::base::CFEqual(a.as_ptr() as CFTypeRef, b.as_ptr() as CFTypeRef)
-                        != 0
-                },
+                |node, item| same(node, item) || menu.as_ref().is_some_and(|menu| same(node, menu)),
                 MAX_MENU_SEARCH_NODES,
             );
         }
@@ -443,10 +445,19 @@ unsafe fn in_menu_listed_by_window(
     listed
 }
 
+/// The children of `element`, none for a closed menu (see
+/// [`super::menu_reads`]).
 fn children_of(element: &RetainedElement, max: usize) -> Vec<RetainedElement> {
     // SAFETY: as in parent_of; copy_children_limited returns +1 references.
     unsafe {
-        copy_children_limited(element.as_ptr() as AXUIElementRef, max)
+        let node = element.as_ptr() as AXUIElementRef;
+        let role = role_of(element).unwrap_or_default();
+        let on_screen = role != "AXMenu" || super::bindings::element_screen_rect(node).is_some();
+        let selected = copy_bool_attr(node, "AXSelected");
+        if !super::menu_reads::may_read_children(&role, selected, on_screen) {
+            return Vec::new();
+        }
+        copy_children_limited(node, max)
             .into_iter()
             .map(|child| {
                 let retained = RetainedElement::retain(child as usize);
@@ -844,9 +855,9 @@ pub fn gather_background_facts(
                 // A menu-bar item has no window ancestor: the menu bar hangs
                 // off the application. It still belongs to this app.
                 let in_menu_bar = window.is_none() && element_in_app_menu_bar(app, element);
-                // A Catalyst pop-up's menu draws in a window of its own and
-                // names none; the target window still lists it.
-                let in_listed_menu = window.is_none()
+                // A menu that draws in a window of its own may name another
+                // one, or none; the target window still lists it.
+                let in_listed_menu = window.is_none_or(|window| !window.is(window_id))
                     && !in_menu_bar
                     && in_menu_listed_by_window(app, pid, window_id, element);
                 element_ancestry(window, in_menu_bar, in_listed_menu, window_id)
@@ -931,8 +942,8 @@ pub(crate) fn locked_on_screen_siblings(
 mod tests {
     use super::{
         ax_target_window, competing_destinations_or_unproven,
-        count_competing_keyboard_destinations, detached_menu, parentless_menu,
-        resolve_owning_window, subtree_contains, AxWindowId, AxWindowRecord, WindowServerRow,
+        count_competing_keyboard_destinations, parentless_menu, resolve_owning_window,
+        subtree_contains, AxWindowId, AxWindowRecord, WindowServerRow,
     };
     use crate::ax::bindings::union_ax_windows;
     use cua_driver_core::background_input::{
@@ -1163,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_detached_menu_item_is_proven_for_semantic_actions_only() {
+    fn a_listed_menu_item_is_proven_for_semantic_actions_only() {
         use super::element_ancestry;
         use cua_driver_core::background_input::ElementAncestry::*;
         assert_eq!(element_ancestry(None, false, true, 7), ProvenSemanticOnly);
@@ -1174,7 +1185,8 @@ mod tests {
         );
         assert_eq!(
             element_ancestry(window(8), false, true, 7),
-            OutsideTargetWindow
+            ProvenSemanticOnly,
+            "a Java menu item names the frame, not the popup that lists it"
         );
     }
 
@@ -1222,34 +1234,6 @@ mod tests {
         );
         assert!(!found, "a child past the budget is never read");
         assert_eq!(asked.get(), 2, "children are read only up to the room left");
-    }
-
-    #[test]
-    fn a_menu_is_detached_only_when_it_answers_no_parent_and_no_window() {
-        // (role, AXParent, AXParent absent, AXWindow absent)
-        let nodes = [
-            ("AXMenuItem", Some(1), false, false),
-            ("AXMenu", None, true, true),
-            ("AXMenuItem", Some(3), false, false),
-            ("AXMenu", None, true, false),
-            ("AXMenuItem", Some(5), false, false),
-            ("AXMenu", None, false, true),
-        ];
-        let detached = |item: usize| {
-            detached_menu(
-                item,
-                |&i| Some(nodes[i].0.to_owned()),
-                |&i| nodes[i].1,
-                |&i, attr| match attr {
-                    "AXParent" => nodes[i].2,
-                    "AXWindow" => nodes[i].3,
-                    _ => false,
-                },
-            )
-        };
-        assert_eq!(detached(0), Some(1));
-        assert_eq!(detached(2), None, "a menu whose AXWindow read failed");
-        assert_eq!(detached(4), None, "a menu whose AXParent read failed");
     }
 
     #[test]

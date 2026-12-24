@@ -189,7 +189,15 @@ impl Drop for DisplayLifetime {
 }
 
 pub fn create(width: u32, height: u32, name: &str) -> Result<DisplayInfo, String> {
-    crate::display_frame_guard::around_display_change(|| create_display(width, height, name))
+    // Another app can add, remove or resize a display while this one is placed.
+    // The layout captured before that no longer exists, so place it once more.
+    crate::display_frame_guard::around_display_change(|| {
+        create_display(width, height, name).or_else(|first| {
+            std::thread::sleep(DISPLAY_WAIT_POLL * 10);
+            create_display(width, height, name)
+                .map_err(|second| format!("{second} (first attempt: {first})"))
+        })
+    })
 }
 
 pub fn remove(display_id: u32) -> Result<(), String> {

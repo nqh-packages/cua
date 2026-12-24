@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -39,9 +42,23 @@ impl Chooser for ByLabel {
     }
 }
 
+/// How the fake app answers a read of its window.
+#[derive(Clone, Copy, PartialEq)]
+enum App {
+    Answers,
+    CutsShort,
+    /// Cuts the first two reads short: the baseline and the one after it.
+    WakesUp,
+    /// Reads fine, then does not answer the first click.
+    Stalls,
+    /// Shows a window over its main one that lists nothing.
+    CoveredByAShell,
+}
+
 struct Fake {
     def: ToolDef,
-    cut_short: bool,
+    app: App,
+    reads: Arc<AtomicUsize>,
     clicks: Arc<Mutex<Vec<String>>>,
 }
 
@@ -65,14 +82,30 @@ impl Tool for Fake {
 
     async fn invoke(&self, args: Value) -> ToolResult {
         match self.def.name.as_str() {
-            "list_windows" => ToolResult::text("windows").with_structured(json!({ "windows": [{
-                "pid": 42, "window_id": 7, "app_name": "Demo", "title": "Main",
-                "z_index": 1, "is_on_screen": true,
-                "bounds": {"x": 0, "y": 0, "width": 800, "height": 600},
-            }]})),
+            "list_windows" => {
+                let window = |id: u64, z: u64| json!({
+                    "pid": 42, "window_id": id, "app_name": "Demo", "title": "Main",
+                    "z_index": z, "is_on_screen": true,
+                    "bounds": {"x": 0, "y": 0, "width": 800, "height": 600},
+                });
+                let mut windows = vec![window(7, 1)];
+                if self.app == App::CoveredByAShell {
+                    windows.push(window(8, 2));
+                }
+                ToolResult::text("windows").with_structured(json!({ "windows": windows }))
+            }
+            "get_window_state" if args["window_id"] == 8 => ToolResult::text("tree")
+                .with_structured(json!({
+                    "pid": 42, "window_id": 8, "elements": [], "degraded": true,
+                    "degraded_reason": "ax_window_unresolved: window_id 8 exists",
+                })),
             "get_window_state" => ToolResult::text("tree").with_structured(json!({
                 "pid": 42, "window_id": 7, "snapshot_id": "s1",
-                "truncated": self.cut_short, "truncation_reason": "app_unresponsive",
+                "truncated": match self.app {
+                    App::CutsShort => true,
+                    App::WakesUp => self.reads.fetch_add(1, Ordering::SeqCst) < 2,
+                    _ => false,
+                }, "truncation_reason": "app_unresponsive",
                 "tree_markdown": "- [1] AXButton \"Save\"\n",
                 "elements": [
                     row(1, "AXButton", "Save", json!({})),
@@ -100,7 +133,12 @@ impl Tool for Fake {
             })),
             "click" => {
                 let token = args["element_token"].as_str().unwrap_or_default().to_owned();
-                self.clicks.lock().unwrap().push(token);
+                let mut clicks = self.clicks.lock().unwrap();
+                clicks.push(token);
+                if self.app == App::Stalls && clicks.len() == 1 {
+                    return ToolResult::error("pid 42 is not answering")
+                        .with_structured(json!({ "code": "app_unresponsive" }));
+                }
                 ToolResult::text("clicked")
             }
             other => ToolResult::text(other.to_owned()),
@@ -117,15 +155,16 @@ struct Harness {
 
 impl Harness {
     fn new(agreed: bool) -> Self {
-        Self::reading(agreed, false)
+        Self::reading(agreed, App::Answers)
     }
 
-    fn reading(agreed: bool, cut_short: bool) -> Self {
+    fn reading(agreed: bool, app: App) -> Self {
         let clicks = Arc::<Mutex<Vec<String>>>::default();
         let chooser = Arc::new(ByLabel {
             agreed,
             seen: Mutex::default(),
         });
+        let reads = Arc::<AtomicUsize>::default();
         let mut registry = ToolRegistry::new();
         for name in ["click", "get_window_state", "list_windows", "list_apps"] {
             registry.register(Box::new(Fake {
@@ -141,7 +180,8 @@ impl Harness {
                     idempotent: false,
                     open_world: false,
                 },
-                cut_short,
+                app,
+                reads: reads.clone(),
                 clicks: clicks.clone(),
             }));
         }
@@ -272,11 +312,36 @@ async fn hands_back_the_controls_instead_of_guessing() {
 
 #[tokio::test]
 async fn a_control_missing_from_a_cut_short_read_is_not_called_absent() {
-    let harness = Harness::reading(true, true);
+    let harness = Harness::reading(true, App::CutsShort);
     let report = harness.act("Print").await;
     assert_eq!(report["reason"], "unread", "{report}");
     assert_eq!(report["error"], "app_unresponsive");
     assert_eq!(harness.act("Save").await["clicked"], true);
+}
+
+#[tokio::test]
+async fn an_app_that_answers_its_first_read_in_part_is_read_again() {
+    let report = Harness::reading(true, App::WakesUp).act("Print").await;
+    assert_eq!(report["reason"], "none", "{report}");
+    assert!(report["error"].is_null(), "{report}");
+}
+
+#[tokio::test]
+async fn an_app_that_stalls_before_the_click_is_tried_once_more() {
+    let harness = Harness::reading(true, App::Stalls);
+    let report = harness.act("Save").await;
+    assert_eq!(report["clicked"], true, "{report}");
+    assert!(report["code"].is_null(), "{report}");
+    assert_eq!(harness.clicks.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_surface_that_lists_nothing_does_not_hide_the_window_below_it() {
+    let report = Harness::reading(true, App::CoveredByAShell)
+        .act("Save")
+        .await;
+    assert_eq!(report["clicked"], true, "{report}");
+    assert_eq!(report["window"]["window_id"], 7);
 }
 
 /// A browser builds its page for accessibility late: until then a window reads

@@ -14,7 +14,7 @@
 //! not remember, so they never become the baseline of the caller's next
 //! `since:"latest"` diff.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use serde_json::{json, Map, Value};
 use tokio::time::Instant;
@@ -84,7 +84,7 @@ impl WindowSpec {
     }
 
     /// A spec that names one exact window needs no lookup.
-    fn exact(&self) -> Option<(i64, u64)> {
+    pub(crate) fn exact(&self) -> Option<(i64, u64)> {
         match (self.pid, self.window_id, &self.app, &self.title) {
             (Some(pid), Some(window_id), None, None) => Some((pid, window_id)),
             _ => None,
@@ -1150,8 +1150,51 @@ fn spreadsheet_cell_hint(spec: &ElementSpec) -> String {
     }
 }
 
+/// The table rows that show the asked name as text. A row has no name of its
+/// own, and its text cannot be acted on.
+fn rows_showing<'r>(read: &'r Read, spec: &ElementSpec) -> Vec<&'r Value> {
+    let is_pointer = matches!(spec.action, Some("click" | "double_click" | "right_click"));
+    let Some(name) = spec.name.as_deref().filter(|_| is_pointer) else {
+        return Vec::new();
+    };
+    if spec
+        .role
+        .as_deref()
+        .is_some_and(|role| !matches!(role_family(role).as_str(), "row" | "statictext"))
+    {
+        return Vec::new();
+    }
+    let name = fold(name);
+    let shows = |text: &&Value| {
+        ["label", "value"].iter().any(|key| {
+            text.get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|shown| fold(shown) == name)
+        })
+    };
+    let holders: HashSet<u64> = read
+        .observations
+        .iter()
+        .filter(shows)
+        .filter_map(|text| text.get("parent_index").and_then(Value::as_u64))
+        .collect();
+    read.elements
+        .iter()
+        .filter(|element| element.get("role").and_then(Value::as_str) == Some("AXRow"))
+        .filter(|element| {
+            element
+                .get("element_index")
+                .and_then(Value::as_u64)
+                .is_some_and(|index| holders.contains(&index))
+        })
+        .collect()
+}
+
 fn pick(read: &Read, spec: &ElementSpec) -> Result<Found, Miss> {
-    let found = narrow(matches(read, spec), spec);
+    let mut found = narrow(matches(read, spec), spec);
+    if found.is_empty() {
+        found = rows_showing(read, spec);
+    }
     let chosen = match (found.len(), spec.nth) {
         (0, _) => {
             // The tree may show the element as a row without an index: it
@@ -1911,6 +1954,29 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(pick(&twins, &ok).unwrap_err().code, "ambiguous");
+    }
+
+    #[test]
+    fn a_table_row_is_found_by_the_text_it_shows() {
+        let mut table = read(
+            vec![
+                element(1, "AXTable", ""),
+                element(2, "AXRow", ""),
+                element(3, "AXRow", ""),
+            ],
+            "- AXStaticText = \"Row 3\"\n- AXStaticText = \"Row 30\"",
+        );
+        let text = |parent: u64, value: &str| json!({"role": "AXStaticText", "label": value, "value": value, "parent_index": parent});
+        table.observations = vec![text(2, "Row 3"), text(3, "Row 30"), text(1, "Loose")];
+        let by = |name: &str, action| ElementSpec {
+            name: Some(name.into()),
+            action: Some(action),
+            ..Default::default()
+        };
+        let row = pick(&table, &by("Row 3", "double_click")).unwrap();
+        assert_eq!(row.element["element_index"], 2);
+        assert!(pick(&table, &by("Row 3", "set_value")).is_err());
+        assert!(pick(&table, &by("Loose", "click")).is_err());
     }
 
     #[test]

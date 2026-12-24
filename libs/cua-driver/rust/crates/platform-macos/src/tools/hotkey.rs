@@ -450,6 +450,10 @@ impl Tool for HotkeyTool {
             }
         }
 
+        if let Some(refusal) = super::java_key_refusal(pid, fg) {
+            return refusal;
+        }
+
         // ── Paste must not land in browser chrome ──
         // A background Cmd+V goes to the window's first responder. In a
         // browser that can be the omnibox rather than the page field the

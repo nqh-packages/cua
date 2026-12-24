@@ -47,10 +47,15 @@ const CLICK_ROLES: &[&str] = &[
     "AXCell",
 ];
 
+/// Before a window that could not be read in full is read once more.
+const REREAD_PAUSE: Duration = Duration::from_millis(500);
+
 pub struct ActTool {
     registry: RegistrySlot,
     chooser: Arc<dyn Chooser>,
     log: Option<PathBuf>,
+    /// One request at a time per app, by pid.
+    turns: std::sync::Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl ActTool {
@@ -59,6 +64,7 @@ impl ActTool {
             registry,
             chooser,
             log,
+            turns: Default::default(),
         }
     }
 
@@ -97,7 +103,7 @@ impl Tool for ActTool {
         DEF.get_or_init(|| ToolDef {
             name: ACT_TOOL.into(),
             description: "Click one control you name in words, without reading the window first: a local \
-                model reads it, picks the control, clicks it and returns what changed (about 1 s). \
+                model reads it, picks the control, clicks it and returns what changed (about 1 s, or about 5 s after a minute without requests). \
                 Name the control as it is shown (\"Save\", \"the Reply button\", \"the search field\"), \
                 not the goal (\"empty the trash\").\n\
                 \n\
@@ -189,32 +195,118 @@ impl ActTool {
         )
         .with_observe_baseline(DEFAULT_MAX_ELEMENTS as u64);
         let miss = |miss: locate::Miss| (miss.code, miss.message);
-        let window = locator.window(&spec).await.map_err(miss)?;
-        let read = locator.read(&window).await.map_err(miss)?;
-        let controls = controls(&read);
-        let mut report = json!({
-            "clicked": false,
-            "window": window.to_json(),
-            "ms": { "read": started.elapsed().as_millis() as u64 },
-        });
-        if controls.is_empty() {
-            let reason = nothing_fits(&read, &mut report);
-            return Ok(hand_back(report, reason, &controls, &wanted, started));
+        // The topmost surface can be one the app exposes no controls for, such
+        // as the backing window macOS draws behind an alert, or a context
+        // menu that its parent window lists: read on below it.
+        let mut windows = match spec.exact() {
+            Some(_) => vec![locator.window(&spec).await.map_err(miss)?],
+            None => locator.listed_windows(&spec).await.map_err(miss)?,
         }
+        .into_iter();
+        let mut window = windows
+            .next()
+            .expect("a window lookup never comes back empty");
+        // Each read replaces the tokens of the one before it, so two requests
+        // on one app take turns.
+        let turn = self.turn(window.pid);
+        let _turn = turn.lock().await;
+        let mut report = json!({ "clicked": false, "ms": {} });
+        let mut patient = true;
+        loop {
+            let reading = Instant::now();
+            let read = locator.read(&window).await.map_err(miss)?;
+            if read
+                .incomplete
+                .as_deref()
+                .is_some_and(|why| why.contains("ax_window_unresolved"))
+            {
+                if let Some(below) =
+                    windows.find(|below| below.on_screen && below.pid == window.pid)
+                {
+                    window = below;
+                    continue;
+                }
+            }
+            let controls = controls(&read);
+            report["window"] = window.to_json();
+            if let Some(report) = report.as_object_mut() {
+                report.remove("error");
+            }
+            report["ms"]["read"] = json!(reading.elapsed().as_millis() as u64);
+            let control = match self.pick(&read, &controls, &wanted, &mut report).await {
+                Ok(chosen) => &controls[chosen],
+                // An app that was idle or busy often answers the second time.
+                Err(("unread", _)) if patient => {
+                    patient = false;
+                    tokio::time::sleep(REREAD_PAUSE).await;
+                    continue;
+                }
+                Err((reason, shown)) => {
+                    return Ok(hand_back(
+                        report,
+                        reason,
+                        shown.into_iter().map(|at| &controls[at]),
+                        &wanted,
+                        started,
+                    ))
+                }
+            };
+            report["control"] = json!(control.describe());
 
+            let clicking = Instant::now();
+            let result = registry
+                .invoke(
+                    RUN_STEPS_TOOL,
+                    click_steps(&args, &window, control, session.clone()),
+                )
+                .await;
+            report["ms"]["click"] = json!(clicking.elapsed().as_millis() as u64);
+            let report = clicked(report.clone(), control, result, started);
+            // This refusal comes before anything is sent.
+            let stalled = report
+                .structured_content
+                .as_ref()
+                .is_some_and(|report| report["code"] == "app_unresponsive");
+            if stalled && patient {
+                patient = false;
+                tokio::time::sleep(REREAD_PAUSE).await;
+                continue;
+            }
+            return Ok(report);
+        }
+    }
+}
+
+impl ActTool {
+    fn turn(&self, pid: i64) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        turns.entry(pid).or_default().clone()
+    }
+
+    /// The place in `controls` of the one to click, or why there is none and
+    /// which ones to show instead.
+    async fn pick(
+        &self,
+        read: &Read,
+        controls: &[Control],
+        wanted: &str,
+        report: &mut Value,
+    ) -> Result<usize, (&'static str, Vec<usize>)> {
+        let all = || (0..controls.len()).collect::<Vec<_>>();
+        if controls.is_empty() {
+            return Err((nothing_fits(read, report), all()));
+        }
         let candidates: Vec<Candidate> = controls.iter().map(|c| c.candidate.clone()).collect();
-        let task = format!("click {wanted}");
-        let choice = match self.chooser.choose(&task, &candidates).await {
+        let choice = match self
+            .chooser
+            .choose(&format!("click {wanted}"), &candidates)
+            .await
+        {
             Ok(choice) => choice,
             Err(error) => {
                 report["error"] = json!(error);
-                return Ok(hand_back(
-                    report,
-                    "unavailable",
-                    &controls,
-                    &wanted,
-                    started,
-                ));
+                return Err(("unavailable", all()));
             }
         };
         report["confidence"] = json!(choice.confidence);
@@ -223,27 +315,10 @@ impl ActTool {
         report["listed"] = json!(controls.len());
         report["ms"]["model"] = json!(choice.model_ms);
         report["ms"]["load"] = json!(choice.load_ms);
-        let control = match settle(&choice, &controls) {
-            Ok(control) => control,
-            Err((reason, shown)) => {
-                let reason = match reason {
-                    "none" => nothing_fits(&read, &mut report),
-                    other => other,
-                };
-                return Ok(hand_back(report, reason, shown, &wanted, started));
-            }
-        };
-        report["control"] = json!(control.describe());
-
-        let clicking = Instant::now();
-        let result = registry
-            .invoke(
-                RUN_STEPS_TOOL,
-                click_steps(&args, &window, control, session),
-            )
-            .await;
-        report["ms"]["click"] = json!(clicking.elapsed().as_millis() as u64);
-        Ok(clicked(report, control, result, started))
+        settle(&choice, controls).map_err(|(reason, shown)| match reason {
+            "none" => (nothing_fits(read, report), shown),
+            other => (other, shown),
+        })
     }
 }
 
@@ -362,12 +437,9 @@ fn as_name(label: &str) -> Option<String> {
 }
 
 /// The one control to click, or why there is none and which to show instead.
-fn settle<'c>(
-    choice: &Choice,
-    controls: &'c [Control],
-) -> Result<&'c Control, (&'static str, Vec<&'c Control>)> {
-    let all = || controls.iter().collect();
-    let Some(control) = choice.index.and_then(|index| controls.get(index)) else {
+fn settle(choice: &Choice, controls: &[Control]) -> Result<usize, (&'static str, Vec<usize>)> {
+    let all = || (0..controls.len()).collect();
+    let Some(index) = choice.index.filter(|index| *index < controls.len()) else {
         return Err(("none", all()));
     };
     if !choice.agreed {
@@ -375,15 +447,14 @@ fn settle<'c>(
     }
     // Told which role is meant, the model still picks the wrong one of two
     // controls with one name in 3 of 80 requests, so the caller chooses.
-    let label = control.candidate.label.to_lowercase();
-    let same: Vec<&Control> = controls
-        .iter()
-        .filter(|other| other.candidate.label.to_lowercase() == label)
+    let label = |control: &Control| control.candidate.label.to_lowercase();
+    let same: Vec<usize> = (0..controls.len())
+        .filter(|other| label(&controls[*other]) == label(&controls[index]))
         .collect();
     if same.len() > 1 {
         return Err(("several", same));
     }
-    Ok(control)
+    Ok(index)
 }
 
 fn click_steps(

@@ -1605,6 +1605,31 @@ async fn await_element_focus(
     }
 }
 
+/// Java gives a window keyboard focus only while its app is the active one, so
+/// keys sent to it in the background are dropped without a trace.
+fn java_key_refusal(pid: i32, foreground: bool) -> Option<cua_driver_core::protocol::ToolResult> {
+    if foreground || !crate::input::pointer_toolkit::is_java_awt(pid) {
+        return None;
+    }
+    let message =
+        "This is a Java app, and Java drops keys while its app is not the active one, so \
+                   nothing was sent. Clicks and menus work in the background. To type, pass \
+                   delivery_mode:\"foreground\" with window_id, which brings the window to the \
+                   front for a moment.";
+    Some(
+        cua_driver_core::protocol::ToolResult::error(message).with_structured(serde_json::json!({
+            "code": "JAVA_KEYS_REQUIRE_FOREGROUND",
+            "message": message,
+            "effect": "refused",
+            "escalation": {
+                "recommended": "foreground",
+                "reason": "Java ignores key focus in an app that is not active.",
+                "requires": ["window_id"]
+            }
+        })),
+    )
+}
+
 /// Async wrapper around [`element_ptr_holds_keyboard_focus_sync`].
 async fn element_holds_keyboard_focus(
     pid: i32,
